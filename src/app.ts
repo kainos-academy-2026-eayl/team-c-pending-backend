@@ -26,6 +26,7 @@ import ReviewService from './services/review_service';
 export function createApp(): Express {
   const app = express();
 
+  app.use('/', utilityRouter);
   app.use(express.json({ limit: '100kb' }));
   // initialize repositories and services
   const customerRepository = new CustomerRepository();
@@ -46,7 +47,6 @@ export function createApp(): Express {
 
   app.use('/', registrationRouter);
   app.use('/', loginRouter);
-  app.use('/', utilityRouter);
   app.use('/products', createProductRouter(productService));
   app.use('/customers', createCustomerRouter(customerService));
   app.use('/basket', basketController);
