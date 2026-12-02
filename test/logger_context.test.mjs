@@ -1,3 +1,7 @@
+import { spawnSync } from 'node:child_process';
+import { mkdtemp, readdir, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { Writable } from 'node:stream';
 import { expect, test, vi } from 'vitest';
 
@@ -31,6 +35,34 @@ vi.mock('winston', async (importOriginal) => {
 });
 
 import logger, { runWithCorrelationId } from '../src/lib/logger.ts';
+
+test('writes structured logs to the console without creating log files', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'backend-logging-'));
+  try {
+    const loggerUrl = new URL('../src/lib/logger.ts', import.meta.url).href;
+    const result = spawnSync(
+      process.execPath,
+      [
+        '--import',
+        import.meta.resolve('tsx'),
+        '--input-type=module',
+        '-e',
+        `import logger from ${JSON.stringify(loggerUrl)}; logger.info('console test');`,
+      ],
+      { cwd: directory, encoding: 'utf8' },
+    );
+
+    expect(result.error).toBeUndefined();
+    expect(result.status).toBe(0);
+    expect(JSON.parse(result.stdout)).toMatchObject({
+      level: 'info',
+      message: 'console test',
+    });
+    expect(await readdir(directory)).toEqual([]);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
 
 test('preserves correlation IDs when the log transport is backlogged', async () => {
   for (let index = 0; index < 100; index++) {

@@ -57,14 +57,14 @@ Use `npm ci` rather than `npm install`. It installs the exact versions recorded 
 
 ## Logging
 
-The backend writes structured JSON logs to the console and local log files.
+The backend writes structured JSON logs to the console.
 Each request uses its incoming `X-Correlation-ID` or a generated UUID, and
 returns the ID in the response header. Logs outside a request use
 `no-correlation-id`. Do not include secrets or sensitive personal data in logs.
 
 To also send logs to Application Insights, set
 `APPLICATIONINSIGHTS_CONNECTION_STRING` in the local `.env` or the deployed
-environment. Without it, Application Insights is disabled and console/file
+environment. Without it, Application Insights is disabled and console
 logging continues. `LOG_LEVEL` controls the minimum logged severity and
 defaults to `info`. Container console logs and Application Insights traces
 can both appear in the linked Log Analytics workspace; avoid counting both
