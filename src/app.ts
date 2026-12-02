@@ -1,6 +1,7 @@
 /// <reference path="env.d.ts" />
 
 import express, { type Express } from 'express';
+import { correlationIdMiddleware } from './middleware/correlation_id';
 import { requireAdmin } from './middleware/require_admin';
 import 'dotenv/config';
 import basketController from './controllers/basket_controller';
@@ -10,6 +11,7 @@ import loginRouter from './controllers/login_controller';
 import { createOrderRouter } from './controllers/order_controller';
 import { createProductRouter } from './controllers/product_controller';
 import registrationRouter from './controllers/registration_controller';
+import logger from './lib/logger';
 import BasketRepository from './prisma_repo/basket_repository';
 import { CustomerRepository } from './prisma_repo/customer_repository';
 import { OrderRepository } from './prisma_repo/order_repository';
@@ -26,6 +28,7 @@ import ReviewService from './services/review_service';
 export function createApp(): Express {
   const app = express();
 
+  app.use(correlationIdMiddleware);
   app.use('/', utilityRouter);
   app.use(express.json({ limit: '100kb' }));
   // initialize repositories and services
@@ -44,6 +47,7 @@ export function createApp(): Express {
   app.locals.reviewService = new ReviewService(new ReviewRepository());
   app.locals.customerService = customerService;
   app.locals.loginService = loginService;
+  app.locals.logger = logger;
 
   app.use('/', registrationRouter);
   app.use('/', loginRouter);

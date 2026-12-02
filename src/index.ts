@@ -1,5 +1,12 @@
 import 'dotenv/config';
 import { createApp } from './app';
+import {
+  flushApplicationInsights,
+  initializeApplicationInsights,
+} from './lib/app_insights';
+
+// Initialize Application Insights FIRST (before anything else)
+initializeApplicationInsights();
 
 if (!process.env.PORT) {
   throw new Error('PORT environment variable is not set');
@@ -25,6 +32,14 @@ const server = app.listen(PORT, HOST, () => {
 
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {
   process.on(signal, () => {
-    server.close(() => process.exit(0));
+    server.close(() => {
+      flushApplicationInsights().then(
+        () => process.exit(0),
+        (error: unknown) => {
+          console.error('Failed to flush Application Insights:', error);
+          process.exit(1);
+        },
+      );
+    });
   });
 }

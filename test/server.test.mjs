@@ -1,8 +1,13 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { createApp } from '../src/app';
+import { flushApplicationInsights } from '../src/lib/app_insights';
 import 'dotenv/config';
 
 vi.mock('../src/app', () => ({ createApp: vi.fn() }));
+vi.mock('../src/lib/app_insights', () => ({
+  initializeApplicationInsights: vi.fn(),
+  flushApplicationInsights: vi.fn().mockResolvedValue(undefined),
+}));
 
 describe('server startup', () => {
   let listen;
@@ -78,7 +83,23 @@ describe('server startup', () => {
       signalHandlers.get(signal)();
 
       expect(close).toHaveBeenCalledOnce();
-      expect(process.exit).toHaveBeenCalledWith(0);
+      await vi.waitFor(() => expect(process.exit).toHaveBeenCalledWith(0));
+      expect(flushApplicationInsights).toHaveBeenCalledOnce();
     },
   );
+
+  test('reports telemetry flush failures on shutdown', async () => {
+    const error = new Error('flush failed');
+    vi.mocked(flushApplicationInsights).mockRejectedValueOnce(error);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    await import('../src/index.ts');
+
+    signalHandlers.get('SIGTERM')();
+
+    await vi.waitFor(() => expect(process.exit).toHaveBeenCalledWith(1));
+    expect(console.error).toHaveBeenCalledWith(
+      'Failed to flush Application Insights:',
+      error,
+    );
+  });
 });
