@@ -1,5 +1,7 @@
 import 'dotenv/config';
 import { createApp } from './app';
+import { isHighErrorRate } from './monitoring/errorRate';
+import { getRecentRequests } from './monitoring/requestLogged';
 
 if (!process.env.PORT) {
   throw new Error('PORT environment variable is not set');
@@ -14,9 +16,16 @@ if (!Number.isInteger(PORT) || PORT < 0 || PORT > 65535) {
 
 const app = createApp();
 
-// Register new controllers / middleware here!
+// Check error rate every minute
+setInterval(() => {
+  const recentRequests = getRecentRequests();
 
-// app.use('/', ...)
+  if (isHighErrorRate(recentRequests, Date.now())) {
+    console.error(
+      `[ALERT] High error rate detected! ${recentRequests.length} recent requests, ${recentRequests.filter((r) => r.status === null || r.status >= 500).length} failed`,
+    );
+  }
+}, 60 * 1000);
 
 // Keep everything below this comment at the bottom of the file
 const server = app.listen(PORT, HOST, () => {

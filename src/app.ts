@@ -10,6 +10,7 @@ import loginRouter from './controllers/login_controller';
 import { createOrderRouter } from './controllers/order_controller';
 import { createProductRouter } from './controllers/product_controller';
 import registrationRouter from './controllers/registration_controller';
+import { logRequest } from './monitoring/requestLogged';
 import BasketRepository from './prisma_repo/basket_repository';
 import { CustomerRepository } from './prisma_repo/customer_repository';
 import { OrderRepository } from './prisma_repo/order_repository';
@@ -27,6 +28,14 @@ export function createApp(): Express {
   const app = express();
 
   app.use(express.json({ limit: '100kb' }));
+
+  app.use((req, res, next) => {
+    res.on('finish', () => {
+      logRequest(res.statusCode);
+    });
+    next();
+  });
+
   // initialize repositories and services
   const customerRepository = new CustomerRepository();
   const customerService = new CustomerService(customerRepository);
