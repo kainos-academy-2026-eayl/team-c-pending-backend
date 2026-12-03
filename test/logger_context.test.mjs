@@ -64,6 +64,44 @@ test('writes structured logs to the console without creating log files', async (
   }
 });
 
+test('logs circular and BigInt metadata without blocking telemetry', () => {
+  const loggerUrl = new URL('../src/lib/logger.ts', import.meta.url).href;
+  const script = `
+    import logger, { setTelemetryClient } from ${JSON.stringify(loggerUrl)};
+    const circular = {};
+    circular.self = circular;
+    setTelemetryClient({ trackTrace: () => process.stderr.write('sent\\n') });
+    logger.info('circular', { circular });
+    logger.info('bigint', { count: 1n });
+  `;
+  const result = spawnSync(
+    process.execPath,
+    [
+      '--import',
+      import.meta.resolve('tsx'),
+      '--input-type=module',
+      '-e',
+      script,
+    ],
+    { encoding: 'utf8' },
+  );
+
+  expect(result.error).toBeUndefined();
+  expect(result.status).toBe(0);
+  const entries = result.stdout
+    .trim()
+    .split('\n')
+    .map((line) => JSON.parse(line));
+  expect(entries).toEqual([
+    expect.objectContaining({
+      message: 'circular',
+      circular: { self: '[Circular]' },
+    }),
+    expect.objectContaining({ message: 'bigint', count: '1' }),
+  ]);
+  expect(result.stderr.trim().split('\n')).toEqual(['sent', 'sent']);
+});
+
 test('preserves correlation IDs when the log transport is backlogged', async () => {
   for (let index = 0; index < 100; index++) {
     const id = `request-${index}`;
