@@ -117,3 +117,68 @@ test('error rate calculation with real logged data', () => {
     expect(hasErrors).toBe(true);
   }
 });
+
+test('does not alert with null or empty requests', () => {
+  expect(isHighErrorRate([], now)).toBe(false);
+  expect(isHighErrorRate(null, now)).toBe(false);
+});
+
+test('counts timeout failures correctly', () => {
+  const data = requests(20);
+  data[0] = { timestamp: now - 1000, status: 200, timedOut: true };
+
+  expect(isHighErrorRate(data, now)).toBe(true);
+});
+
+test('counts null status as failure', () => {
+  const data = requests(20);
+  data[0] = { timestamp: now - 1000, status: null, timedOut: false };
+
+  expect(isHighErrorRate(data, now)).toBe(true);
+});
+
+test('handles exactly 5% error rate at threshold', () => {
+  const data = requests(20);
+  data[0].status = 500;
+
+  expect(isHighErrorRate(data, now)).toBe(true);
+});
+
+test('handles 4.9% error rate below threshold', () => {
+  const data = requests(201);
+  for (let i = 0; i < 10; i++) {
+    data[i].status = 500;
+  }
+
+  expect(isHighErrorRate(data, now)).toBe(false);
+});
+
+test('logRequest records 4xx client errors', () => {
+  logRequest(404);
+  logRequest(400);
+
+  const recent = getRecentRequests();
+  const clientErrors = recent.filter((r) => r.status >= 400 && r.status < 500);
+  expect(clientErrors.length).toBeGreaterThan(0);
+});
+
+test('does not count 3xx status as error', () => {
+  const data = requests(20);
+  data[0].status = 302;
+
+  expect(isHighErrorRate(data, now)).toBe(false);
+});
+
+test('filters out old requests correctly', () => {
+  const data = requests(5);
+  for (let i = 0; i < 15; i++) {
+    data.push({ timestamp: now - 1000, status: 200, timedOut: false });
+  }
+  data.push({
+    timestamp: now - 5 * 60 * 1000 - 1,
+    status: 500,
+    timedOut: false,
+  });
+
+  expect(isHighErrorRate(data, now)).toBe(false);
+});
