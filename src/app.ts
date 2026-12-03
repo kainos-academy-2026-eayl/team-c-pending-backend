@@ -31,12 +31,14 @@ export function createApp(): Express {
 
   app.use(correlationIdMiddleware);
   app.use((_req, res, next) => {
-    res.on('finish', () => {
+    res.on('close', () => {
       logRequest(res.statusCode);
     });
     next();
   });
   app.use('/', utilityRouter);
+  app.use(express.json({ limit: '100kb' }));
+
   app.use(express.json({ limit: '100kb' }));
 
   // initialize repositories and services

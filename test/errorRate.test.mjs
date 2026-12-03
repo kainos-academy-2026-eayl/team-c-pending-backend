@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest';
-import { isHighErrorRate } from '../src/monitoring/error_rate.ts';
-import { getRecentRequests, logRequest } from '../src/monitoring/requestLogged';
+import { isHighErrorRate } from '../src/monitoring/errorRate.ts';
+import { getRecentRequests, logRequest } from '../src/monitoring/requestLogged.ts';
 
 const now = Date.parse('2026-12-01T12:00:00Z');
 
