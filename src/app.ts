@@ -29,7 +29,7 @@ export function createApp(): Express {
 
   app.use(express.json({ limit: '100kb' }));
 
-  app.use((req, res, next) => {
+  app.use((_req, res, next) => {
     res.on('finish', () => {
       logRequest(res.statusCode);
     });
