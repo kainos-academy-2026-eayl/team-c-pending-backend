@@ -4,7 +4,9 @@ import {
   flushApplicationInsights,
   initializeApplicationInsights,
 } from './lib/app_insights';
-import { flushLogger } from './lib/logger';
+import logger, { flushLogger } from './lib/logger';
+import { isHighErrorRate } from './monitoring/errorRate';
+import { getRecentRequests } from './monitoring/requestLogged';
 
 // Initialize Application Insights FIRST (before anything else)
 initializeApplicationInsights();
@@ -22,9 +24,16 @@ if (!Number.isInteger(PORT) || PORT < 0 || PORT > 65535) {
 
 const app = createApp();
 
-// Register new controllers / middleware here!
+// Check error rate every minute
+setInterval(() => {
+  const recentRequests = getRecentRequests();
 
-// app.use('/', ...)
+  if (isHighErrorRate(recentRequests, Date.now())) {
+    logger.error(
+      `[ALERT] High error rate detected! ${recentRequests.length} recent requests, ${recentRequests.filter((r) => r.status === null || r.status >= 500).length} failed`,
+    );
+  }
+}, 60 * 1000);
 
 // Keep everything below this comment at the bottom of the file
 const server = app.listen(PORT, HOST, () => {

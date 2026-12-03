@@ -12,6 +12,7 @@ import { createOrderRouter } from './controllers/order_controller';
 import { createProductRouter } from './controllers/product_controller';
 import registrationRouter from './controllers/registration_controller';
 import logger from './lib/logger';
+import { logRequest } from './monitoring/requestLogged';
 import BasketRepository from './prisma_repo/basket_repository';
 import { CustomerRepository } from './prisma_repo/customer_repository';
 import { OrderRepository } from './prisma_repo/order_repository';
@@ -29,8 +30,17 @@ export function createApp(): Express {
   const app = express();
 
   app.use(correlationIdMiddleware);
+  app.use((_req, res, next) => {
+    res.on('close', () => {
+      logRequest(res.statusCode);
+    });
+    next();
+  });
   app.use('/', utilityRouter);
   app.use(express.json({ limit: '100kb' }));
+
+  app.use(express.json({ limit: '100kb' }));
+
   // initialize repositories and services
   const customerRepository = new CustomerRepository();
   const customerService = new CustomerService(customerRepository);

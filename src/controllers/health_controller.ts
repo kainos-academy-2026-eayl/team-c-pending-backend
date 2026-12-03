@@ -32,5 +32,4 @@ router.get('/health/ready', async (_req: Request, res: Response) => {
     res.status(503).json({ status: 'not_ready', checks: { database: 'down' } });
   }
 });
-
 export default router;
