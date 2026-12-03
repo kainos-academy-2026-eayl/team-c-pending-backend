@@ -7,7 +7,9 @@ vi.mock('../src/monitoring/requestLogged');
 
 test('monitoring timer alerts when error rate is high', async () => {
   vi.useFakeTimers();
-  const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+  const consoleErrorSpy = vi
+    .spyOn(console, 'error')
+    .mockImplementation(() => {});
 
   // Mock high error rate
   vi.mocked(isHighErrorRate).mockReturnValue(true);
@@ -33,7 +35,9 @@ test('monitoring timer alerts when error rate is high', async () => {
 });
 
 test('monitoring timer does not alert when error rate is normal', () => {
-  const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+  const consoleErrorSpy = vi
+    .spyOn(console, 'error')
+    .mockImplementation(() => {});
 
   // Mock normal error rate
   vi.mocked(isHighErrorRate).mockReturnValue(false);
@@ -55,7 +59,9 @@ test('monitoring timer does not alert when error rate is normal', () => {
 });
 
 test('monitoring alert message includes request count and failed count', () => {
-  const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+  const consoleErrorSpy = vi
+    .spyOn(console, 'error')
+    .mockImplementation(() => {});
 
   vi.mocked(isHighErrorRate).mockReturnValue(true);
   vi.mocked(getRecentRequests).mockReturnValue([
@@ -71,7 +77,9 @@ test('monitoring alert message includes request count and failed count', () => {
     );
   }
 
-  expect(consoleErrorSpy).toHaveBeenCalledWith('[ALERT] High error rate detected! 3 recent requests, 2 failed');
+  expect(consoleErrorSpy).toHaveBeenCalledWith(
+    '[ALERT] High error rate detected! 3 recent requests, 2 failed',
+  );
 
   consoleErrorSpy.mockRestore();
 });
