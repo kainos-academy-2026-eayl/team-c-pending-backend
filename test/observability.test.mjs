@@ -1,6 +1,6 @@
 import { once } from 'node:events';
 import express from 'express';
-import { afterEach, expect, test, vi } from 'vitest';
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 
 const insights = vi.hoisted(() => {
   vi.stubEnv('LOG_LEVEL', 'info');
@@ -22,12 +22,18 @@ const insights = vi.hoisted(() => {
 
 vi.mock('applicationinsights', () => ({ default: insights }));
 
-import {
-  flushApplicationInsights,
-  initializeApplicationInsights,
-} from '../src/lib/app_insights.ts';
-import logger from '../src/lib/logger.ts';
-import { correlationIdMiddleware } from '../src/middleware/correlation_id.ts';
+let appInsightsModule;
+let logger;
+let correlationIdMiddleware;
+
+beforeEach(async () => {
+  vi.resetModules();
+  appInsightsModule = await import('../src/lib/app_insights.ts');
+  ({ default: logger } = await import('../src/lib/logger.ts'));
+  ({ correlationIdMiddleware } = await import(
+    '../src/middleware/correlation_id.ts'
+  ));
+});
 
 afterEach(() => {
   vi.unstubAllEnvs();
@@ -38,13 +44,13 @@ test('does not send or flush telemetry without a connection string', async () =>
   vi.stubEnv('APPLICATIONINSIGHTS_CONNECTION_STRING', '');
   const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
 
-  initializeApplicationInsights();
+  appInsightsModule.initializeApplicationInsights();
   logger.info('local-only message');
 
   expect(warning).toHaveBeenCalled();
   expect(insights.setup).not.toHaveBeenCalled();
   expect(insights.defaultClient.trackTrace).not.toHaveBeenCalled();
-  await flushApplicationInsights();
+  await appInsightsModule.flushApplicationInsights();
   expect(insights.defaultClient.flush).not.toHaveBeenCalled();
   warning.mockRestore();
 });
@@ -57,7 +63,7 @@ test('reports initialization errors and continues local logging', () => {
   });
   const report = vi.spyOn(console, 'error').mockImplementation(() => {});
 
-  initializeApplicationInsights();
+  appInsightsModule.initializeApplicationInsights();
   logger.info('still available locally');
 
   expect(report).toHaveBeenCalledWith(
@@ -70,7 +76,7 @@ test('reports initialization errors and continues local logging', () => {
 
 test('sends structured logs with isolated IDs for overlapping requests', async () => {
   vi.stubEnv('APPLICATIONINSIGHTS_CONNECTION_STRING', 'test-connection-string');
-  initializeApplicationInsights();
+  appInsightsModule.initializeApplicationInsights();
 
   const app = express();
   app.use(correlationIdMiddleware);
@@ -158,7 +164,7 @@ test('labels telemetry as development when NODE_ENV is unset', () => {
   vi.stubEnv('APPLICATIONINSIGHTS_CONNECTION_STRING', 'test-connection-string');
   vi.stubEnv('NODE_ENV', '');
 
-  initializeApplicationInsights();
+  appInsightsModule.initializeApplicationInsights();
 
   expect(insights.defaultClient.commonProperties.environment).toBe(
     'development',
@@ -166,6 +172,9 @@ test('labels telemetry as development when NODE_ENV is unset', () => {
 });
 
 test('filters low-severity logs and maps warnings to telemetry severity', () => {
+  vi.stubEnv('APPLICATIONINSIGHTS_CONNECTION_STRING', 'test-connection-string');
+  appInsightsModule.initializeApplicationInsights();
+
   logger.warn('warning');
   logger.http('http');
   logger.verbose('verbose');
@@ -183,6 +192,9 @@ test('filters low-severity logs and maps warnings to telemetry severity', () => 
 });
 
 test('reports telemetry errors without stopping local logging', () => {
+  vi.stubEnv('APPLICATIONINSIGHTS_CONNECTION_STRING', 'test-connection-string');
+  appInsightsModule.initializeApplicationInsights();
+
   const error = new Error('telemetry failed');
   insights.defaultClient.trackTrace.mockImplementationOnce(() => {
     throw error;
@@ -202,10 +214,10 @@ test('reports telemetry errors without stopping local logging', () => {
 
 test('flushes Application Insights after sending logs', async () => {
   vi.stubEnv('APPLICATIONINSIGHTS_CONNECTION_STRING', 'test-connection-string');
-  initializeApplicationInsights();
+  appInsightsModule.initializeApplicationInsights();
   logger.info('final message');
 
-  await flushApplicationInsights();
+  await appInsightsModule.flushApplicationInsights();
 
   expect(insights.defaultClient.trackTrace).toHaveBeenCalledWith(
     expect.objectContaining({ message: 'final message' }),
