@@ -12,6 +12,9 @@ export function logRequest(status: number): void {
     status,
     timedOut: false,
   });
+  if (requestLog.length > 20) {
+    requestLog.shift();
+  }
 }
 
 export function getRecentRequests(): RequestRecord[] {
