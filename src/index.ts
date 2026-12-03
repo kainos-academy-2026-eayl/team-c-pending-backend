@@ -4,7 +4,7 @@ import {
   flushApplicationInsights,
   initializeApplicationInsights,
 } from './lib/app_insights';
-import { flushLogger } from './lib/logger';
+import logger, { flushLogger } from './lib/logger';
 import { isHighErrorRate } from './monitoring/errorRate';
 import { getRecentRequests } from './monitoring/requestLogged';
 
@@ -29,7 +29,7 @@ setInterval(() => {
   const recentRequests = getRecentRequests();
 
   if (isHighErrorRate(recentRequests, Date.now())) {
-    console.error(
+    logger.error(
       `[ALERT] High error rate detected! ${recentRequests.length} recent requests, ${recentRequests.filter((r) => r.status === null || r.status >= 500).length} failed`,
     );
   }
