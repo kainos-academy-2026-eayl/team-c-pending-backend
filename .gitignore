@@ -6,5 +6,7 @@ test-results/
 playwright-report/
 .env.*
 !.env.example
+dev.db
+*.log
 
 /src/generated/prisma

@@ -1,8 +1,17 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { createApp } from '../src/app';
+import { flushApplicationInsights } from '../src/lib/app_insights';
+import { flushLogger } from '../src/lib/logger';
 import 'dotenv/config';
 
 vi.mock('../src/app', () => ({ createApp: vi.fn() }));
+vi.mock('../src/lib/app_insights', () => ({
+  initializeApplicationInsights: vi.fn(),
+  flushApplicationInsights: vi.fn().mockResolvedValue(undefined),
+}));
+vi.mock('../src/lib/logger', () => ({
+  flushLogger: vi.fn().mockResolvedValue(undefined),
+}));
 
 describe('server startup', () => {
   let listen;
@@ -78,7 +87,78 @@ describe('server startup', () => {
       signalHandlers.get(signal)();
 
       expect(close).toHaveBeenCalledOnce();
-      expect(process.exit).toHaveBeenCalledWith(0);
+      await vi.waitFor(() => expect(process.exit).toHaveBeenCalledWith(0));
+      expect(flushApplicationInsights).toHaveBeenCalledOnce();
+      expect(flushLogger).toHaveBeenCalledOnce();
     },
   );
+
+  test('waits for telemetry and console logs before exiting', async () => {
+    let finishTelemetry;
+    let finishLogs;
+    vi.mocked(flushApplicationInsights).mockReturnValueOnce(
+      new Promise((resolve) => {
+        finishTelemetry = resolve;
+      }),
+    );
+    vi.mocked(flushLogger).mockReturnValueOnce(
+      new Promise((resolve) => {
+        finishLogs = resolve;
+      }),
+    );
+    await import('../src/index.ts');
+
+    signalHandlers.get('SIGTERM')();
+    expect(process.exit).not.toHaveBeenCalled();
+    expect(flushLogger).not.toHaveBeenCalled();
+
+    finishTelemetry();
+    await vi.waitFor(() => expect(flushLogger).toHaveBeenCalledOnce());
+    expect(process.exit).not.toHaveBeenCalled();
+
+    finishLogs();
+    await vi.waitFor(() => expect(process.exit).toHaveBeenCalledWith(0));
+  });
+
+  test('reports telemetry flush failures on shutdown', async () => {
+    const error = new Error('flush failed');
+    vi.mocked(flushApplicationInsights).mockRejectedValueOnce(error);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    await import('../src/index.ts');
+
+    signalHandlers.get('SIGTERM')();
+
+    await vi.waitFor(() => expect(process.exit).toHaveBeenCalledWith(1));
+    expect(console.error).toHaveBeenCalledWith(
+      'Failed to flush Application Insights:',
+      error,
+    );
+    expect(flushLogger).toHaveBeenCalledOnce();
+  });
+
+  test('reports logger flush failures on shutdown', async () => {
+    const error = new Error('logger flush failed');
+    vi.mocked(flushLogger).mockRejectedValueOnce(error);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    await import('../src/index.ts');
+
+    signalHandlers.get('SIGTERM')();
+
+    await vi.waitFor(() => expect(process.exit).toHaveBeenCalledWith(1));
+    expect(console.error).toHaveBeenCalledWith(
+      'Failed to flush logger:',
+      error,
+    );
+  });
+
+  test('ignores repeated shutdown signals', async () => {
+    await import('../src/index.ts');
+
+    signalHandlers.get('SIGTERM')();
+    signalHandlers.get('SIGINT')();
+
+    await vi.waitFor(() => expect(process.exit).toHaveBeenCalledWith(0));
+    expect(close).toHaveBeenCalledOnce();
+    expect(flushLogger).toHaveBeenCalledOnce();
+  });
 });
