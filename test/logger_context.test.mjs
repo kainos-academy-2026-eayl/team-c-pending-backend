@@ -1,4 +1,5 @@
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import { mkdtemp, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -101,6 +102,55 @@ test('logs circular and BigInt metadata without blocking telemetry', () => {
   ]);
   expect(result.stderr.trim().split('\n')).toEqual(['sent', 'sent']);
 });
+
+test('flushes console logs when output is backlogged', async () => {
+  const loggerUrl = new URL('../src/lib/logger.ts', import.meta.url).href;
+  const script = `
+    import logger, { flushLogger } from ${JSON.stringify(loggerUrl)};
+    process.send('ready');
+    for (let index = 0; index < 1500; index++) {
+      logger.info('backlogged', { index, padding: 'x'.repeat(1024) });
+    }
+    await flushLogger();
+    process.exit(0);
+  `;
+  const child = spawn(
+    process.execPath,
+    [
+      '--import',
+      import.meta.resolve('tsx'),
+      '--input-type=module',
+      '-e',
+      script,
+    ],
+    { stdio: ['ignore', 'pipe', 'pipe', 'ipc'] },
+  );
+  const output = [];
+  const errors = [];
+  child.stdout.pause();
+  child.stdout.on('data', (chunk) => output.push(chunk));
+  child.stderr.on('data', (chunk) => errors.push(chunk));
+  let resume;
+  child.once('message', () => {
+    resume = setTimeout(() => child.stdout.resume(), 250);
+  });
+  const timeout = setTimeout(() => child.kill('SIGKILL'), 15000);
+
+  try {
+    const [exitCode] = await once(child, 'close');
+    expect(Buffer.concat(errors).toString()).toBe('');
+    expect(exitCode).toBe(0);
+    const entries = Buffer.concat(output).toString().trim().split('\n');
+    expect(entries).toHaveLength(1500);
+    expect(JSON.parse(entries.at(-1))).toMatchObject({
+      message: 'backlogged',
+      index: 1499,
+    });
+  } finally {
+    clearTimeout(resume);
+    clearTimeout(timeout);
+  }
+}, 20000);
 
 test('preserves correlation IDs when the log transport is backlogged', async () => {
   for (let index = 0; index < 100; index++) {

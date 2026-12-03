@@ -4,6 +4,7 @@ import {
   flushApplicationInsights,
   initializeApplicationInsights,
 } from './lib/app_insights';
+import { flushLogger } from './lib/logger';
 
 // Initialize Application Insights FIRST (before anything else)
 initializeApplicationInsights();
@@ -30,16 +31,32 @@ const server = app.listen(PORT, HOST, () => {
   console.log(`Listening on http://${HOST}:${PORT}`);
 });
 
+async function shutdown(): Promise<void> {
+  let exitCode = 0;
+  try {
+    await flushApplicationInsights();
+  } catch (error) {
+    console.error('Failed to flush Application Insights:', error);
+    exitCode = 1;
+  }
+
+  try {
+    await flushLogger();
+  } catch (error) {
+    console.error('Failed to flush logger:', error);
+    exitCode = 1;
+  }
+
+  process.exit(exitCode);
+}
+
+let shuttingDown = false;
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {
   process.on(signal, () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
     server.close(() => {
-      flushApplicationInsights().then(
-        () => process.exit(0),
-        (error: unknown) => {
-          console.error('Failed to flush Application Insights:', error);
-          process.exit(1);
-        },
-      );
+      void shutdown();
     });
   });
 }

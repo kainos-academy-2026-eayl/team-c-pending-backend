@@ -24,12 +24,13 @@ vi.mock('applicationinsights', () => ({ default: insights }));
 
 let appInsightsModule;
 let logger;
+let flushLogger;
 let correlationIdMiddleware;
 
 beforeEach(async () => {
   vi.resetModules();
   appInsightsModule = await import('../src/lib/app_insights.ts');
-  ({ default: logger } = await import('../src/lib/logger.ts'));
+  ({ default: logger, flushLogger } = await import('../src/lib/logger.ts'));
   ({ correlationIdMiddleware } = await import(
     '../src/middleware/correlation_id.ts'
   ));
@@ -38,6 +39,33 @@ beforeEach(async () => {
 afterEach(() => {
   vi.unstubAllEnvs();
   vi.clearAllMocks();
+});
+
+test('flushes the console logger after writing a message', async () => {
+  logger.info('before shutdown');
+
+  await expect(flushLogger()).resolves.toBeUndefined();
+});
+
+test('reports a console stream flush error', async () => {
+  const error = new Error('console flush failed');
+  const write = process.stderr.write.bind(process.stderr);
+  const spy = vi
+    .spyOn(process.stderr, 'write')
+    .mockImplementation((chunk, ...args) => {
+      if (chunk === '') {
+        const callback = args.find((arg) => typeof arg === 'function');
+        callback(error);
+        return true;
+      }
+      return write(chunk, ...args);
+    });
+
+  try {
+    await expect(flushLogger()).rejects.toThrow('console flush failed');
+  } finally {
+    spy.mockRestore();
+  }
 });
 
 test('does not send or flush telemetry without a connection string', async () => {

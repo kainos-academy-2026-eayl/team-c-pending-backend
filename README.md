@@ -69,6 +69,8 @@ logging continues. `LOG_LEVEL` controls the minimum logged severity and
 defaults to `info`. Container console logs and Application Insights traces
 can both appear in the linked Log Analytics workspace; avoid counting both
 as separate events in alerts.
+On shutdown, the backend flushes Application Insights and waits for queued
+console logs before exiting.
 
 ## Customer, product, and order IDs
 

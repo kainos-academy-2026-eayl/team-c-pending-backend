@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { once } from 'node:events';
 import type { TelemetryClient } from 'applicationinsights';
 import { v4 as uuidv4 } from 'uuid';
 import winston from 'winston';
@@ -55,6 +56,24 @@ const winstonLogger = winston.createLogger({
   defaultMeta: { service: 'team-c-pending-backend' },
   transports: [new winston.transports.Console()],
 });
+
+export async function flushLogger(): Promise<void> {
+  const finished = once(winstonLogger, 'finish');
+  winstonLogger.end();
+  await finished;
+
+  await Promise.all(
+    [process.stdout, process.stderr].map(
+      (stream) =>
+        new Promise<void>((resolve, reject) => {
+          stream.write('', (error) => {
+            if (error) reject(error);
+            else resolve();
+          });
+        }),
+    ),
+  );
+}
 
 function writeLog(
   level: LogLevel,
