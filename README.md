@@ -55,6 +55,23 @@ curl http://localhost:3000/health
 
 Use `npm ci` rather than `npm install`. It installs the exact versions recorded in `package-lock.json`, so everyone on the team runs identical dependencies. Use `npm install` only when you are deliberately adding or upgrading a package.
 
+## Logging
+
+The backend writes structured JSON logs to the console.
+Each request uses its incoming `X-Correlation-ID` or a generated UUID, and
+returns the ID in the response header. Logs outside a request use
+`no-correlation-id`. Do not include secrets or sensitive personal data in logs.
+
+To also send logs to Application Insights, set
+`APPLICATIONINSIGHTS_CONNECTION_STRING` in the local `.env` or the deployed
+environment. Without it, Application Insights is disabled and console
+logging continues. `LOG_LEVEL` controls the minimum logged severity and
+defaults to `info`. Container console logs and Application Insights traces
+can both appear in the linked Log Analytics workspace; avoid counting both
+as separate events in alerts.
+On shutdown, the backend flushes Application Insights and waits for queued
+console logs before exiting.
+
 ## Customer, product, and order IDs
 
 Customer records use `customerID` and product records use `productID`, including
