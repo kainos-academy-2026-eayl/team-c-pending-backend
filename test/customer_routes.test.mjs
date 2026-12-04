@@ -2,6 +2,7 @@ import { once } from 'node:events';
 import express from 'express';
 import { expect, test, vi } from 'vitest';
 import { createCustomerRouter } from '../src/controllers/customer_controller.ts';
+import { CustomerHasActiveStripeCheckoutError } from '../src/prisma_repo/customer_repository.ts';
 
 async function withServer(customerService, run) {
   const app = express();
@@ -196,5 +197,18 @@ test('GET /customers accepts admin roles regardless of capitalization', async ()
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual([]);
     expect(service.findAll).toHaveBeenCalledOnce();
+  });
+});
+
+test('customer deletion is blocked while a Stripe checkout is active', async () => {
+  const error = new CustomerHasActiveStripeCheckoutError();
+  const service = { delete: vi.fn().mockRejectedValue(error) };
+  await withServer(service, async (url) => {
+    const response = await fetch(`${url}/customers/1`, {
+      method: 'DELETE',
+      headers: { Authorization: 'Bearer test-admin-token' },
+    });
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({ error: error.message });
   });
 });

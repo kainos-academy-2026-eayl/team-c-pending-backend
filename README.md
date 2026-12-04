@@ -4,7 +4,8 @@
 
 - `GET /products/best-sellers` returns up to 12 products ranked by total positive
   units in active order items. Cancelled, canceled, and refunded orders are
-  excluded case-insensitively; other statuses, including pending, count.
+  excluded case-insensitively, as are Stripe orders awaiting payment; other
+  statuses, including pending, count.
   Rankings are all-time, with ascending product ID breaking ties. No qualifying
   orders returns `[]`; unsold products are never substituted.
 - `GET /products/:productID` returns a product, `400` for an invalid positive
@@ -144,6 +145,66 @@ Only records created by the tests are removed; existing records are not truncate
 Prisma query extensions inject failures to verify transaction rollback without
 SQL triggers. Without `TEST_DATABASE_URL`, these integration tests are skipped.
 Do not point it at a production database.
+
+### Local Stripe test checkout
+
+Stripe Checkout is disabled by default. When enabled it accepts **test keys
+only** and requires a loopback frontend origin and PostgreSQL host. Do not use
+this implementation for live payments. Stripe Tax is not enabled.
+
+Apply the migrations to a **dedicated local test database**, not a shared or
+deployed database, and regenerate Prisma Client. Configure these environment
+variables privately for the backend:
+
+```text
+STRIPE_CHECKOUT_ENABLED=true
+STRIPE_SECRET_KEY=<sandbox restricted API key>
+STRIPE_WEBHOOK_SECRET=<Stripe CLI webhook signing secret>
+STRIPE_FRONTEND_ORIGIN=http://localhost:3101
+DATABASE_URL=<dedicated local PostgreSQL connection URL>
+PORT=3100
+```
+
+This checkout has a private, ignored `.env.stripe.local` file for those values.
+Create a restricted key in the selected Stripe sandbox with Checkout Sessions
+write and Payment Intents read access. Never commit keys or paste them into
+chat. The Stripe CLI must be signed into the same sandbox. Run
+`stripe listen --forward-to localhost:3100/stripe/webhook` and put its printed
+signing secret in `STRIPE_WEBHOOK_SECRET`; do not share that secret. Keep the
+listener running while testing.
+
+Start the backend from this directory:
+
+```sh
+set -a
+source .env.stripe.local
+set +a
+npm run dev
+```
+
+Configure and start the frontend as described in its README.
+
+Checkout reserves stock and snapshots server-side prices in GBP. The basket is
+cleared when the reservation is created. A verified webhook marks the order paid;
+returning to the website alone does not. Expired or explicitly cancelled
+sessions, and asynchronous payment failures, release stock and return the
+reserved quantities to the basket without overwriting subsequent basket changes.
+A card decline can be retried in Stripe, so its reservation remains until the
+session is cancelled or expires. The backend periodically reconciles unfinished
+session creation requests and Stripe session states while it is running. It keeps
+stock reserved while an asynchronous payment is still processing. If an
+uncertain session cannot be recovered, the reservation remains in place and the
+failure is logged for investigation.
+
+Orders belonging to Stripe checkouts cannot be changed or deleted through the
+legacy order endpoints. When Stripe checkout is enabled, creating an order
+through `POST /orders` is blocked. Run the integration tests with a dedicated
+database using `TEST_DATABASE_URL` as described above; they do not send
+payments to Stripe.
+
+Administrators must cancel active Stripe checkouts before deleting their
+customer account. Completed and cancelled Stripe checkout records are removed
+with the customer's orders.
 
 ### Sample orders
 

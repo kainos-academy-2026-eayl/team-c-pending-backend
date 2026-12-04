@@ -7,6 +7,7 @@ vi.mock('../src/prismaClient.ts', () => ({
     orderItem: { deleteMany: vi.fn() },
     order: { deleteMany: vi.fn() },
     basketEntry: { deleteMany: vi.fn() },
+    stripeCheckout: { findFirst: vi.fn(), deleteMany: vi.fn() },
     customer: {
       findMany: vi.fn(),
       findUnique: vi.fn(),
@@ -143,10 +144,21 @@ test('update hashes the password with 12 rounds and preserves other fields', asy
 });
 
 test('delete uses the customer ID and returns the deleted customer', async () => {
+  prisma.stripeCheckout.findFirst.mockResolvedValue(null);
   prisma.customer.delete.mockResolvedValue(customer);
 
   await expect(repository.delete(customer.customerID)).resolves.toBe(customer);
   expect(prisma.$transaction).toHaveBeenCalledOnce();
+  expect(prisma.stripeCheckout.findFirst).toHaveBeenCalledExactlyOnceWith({
+    where: {
+      order: { customerID: customer.customerID },
+      state: { in: ['creating', 'open', 'processing'] },
+    },
+    select: { id: true },
+  });
+  expect(prisma.stripeCheckout.deleteMany).toHaveBeenCalledExactlyOnceWith({
+    where: { order: { customerID: customer.customerID } },
+  });
   expect(prisma.orderItem.deleteMany).toHaveBeenCalledExactlyOnceWith({
     where: { order: { customerID: customer.customerID } },
   });
@@ -165,6 +177,16 @@ test('delete uses the customer ID and returns the deleted customer', async () =>
   expect(prisma.customer.delete).toHaveBeenCalledExactlyOnceWith({
     where: { customerID: customer.customerID },
   });
+});
+
+test('delete preserves customers with active Stripe checkout reservations', async () => {
+  prisma.stripeCheckout.findFirst.mockResolvedValue({ id: 'active-checkout' });
+  await expect(repository.delete(customer.customerID)).rejects.toThrow(
+    'Cancel active Stripe checkouts before deleting this customer',
+  );
+  expect(prisma.stripeCheckout.deleteMany).not.toHaveBeenCalled();
+  expect(prisma.orderItem.deleteMany).not.toHaveBeenCalled();
+  expect(prisma.customer.delete).not.toHaveBeenCalled();
 });
 
 test('delete stops and propagates errors if related records cannot be deleted', async () => {

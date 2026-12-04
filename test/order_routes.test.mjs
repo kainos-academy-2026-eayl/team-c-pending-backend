@@ -27,11 +27,12 @@ async function withServer(
   orderService,
   run,
   loginService = { getCustomerIDFromToken: vi.fn().mockResolvedValue(42) },
+  stripeCheckoutEnabled = false,
 ) {
   const app = express();
   app.locals.loginService = loginService;
   app.use(express.json());
-  app.use('/orders', createOrderRouter(orderService));
+  app.use('/orders', createOrderRouter(orderService, stripeCheckoutEnabled));
   app.use((error, _req, res, _next) => {
     res.status(500).json({ error: error.message });
   });
@@ -46,6 +47,27 @@ async function withServer(
     });
   }
 }
+
+test('legacy order creation is disabled when Stripe checkout is enabled', async () => {
+  const service = { createOrder: vi.fn() };
+  await withServer(
+    service,
+    async (url) => {
+      const response = await fetch(`${url}/orders`, {
+        method: 'POST',
+        headers: authenticatedHeaders,
+        body: JSON.stringify({ type: 'delivery' }),
+      });
+      expect(response.status).toBe(403);
+      expect(await response.json()).toEqual({
+        error: 'Use Stripe checkout to place an order',
+      });
+      expect(service.createOrder).not.toHaveBeenCalled();
+    },
+    { getCustomerIDFromToken: vi.fn().mockResolvedValue(42) },
+    true,
+  );
+});
 
 test('order routes reject missing and invalid bearer tokens', async () => {
   const service = { findOrdersByCustomerID: vi.fn() };

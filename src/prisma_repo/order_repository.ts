@@ -81,7 +81,10 @@ export class OrderRepository {
     });
   }
 
-  createOrder(data: CreateOrderData): Promise<OrderWithItems> {
+  createOrder(
+    data: CreateOrderData,
+    stripeCheckoutID?: string,
+  ): Promise<OrderWithItems> {
     return this.client.$transaction(
       async (transaction) => {
         const basketEntries = await transaction.basketEntry.findMany({
@@ -142,8 +145,11 @@ export class OrderRepository {
         const order = await transaction.order.create({
           data: {
             customerID: data.customerID,
-            status: 'pending',
+            status: stripeCheckoutID ? 'awaiting_payment' : 'pending',
             type: data.type,
+            ...(stripeCheckoutID && {
+              stripeCheckout: { create: { id: stripeCheckoutID } },
+            }),
             orderItems: {
               create: orderItems,
             },
@@ -165,7 +171,7 @@ export class OrderRepository {
     customerID: number,
   ): Promise<OrderWithItems> {
     return this.client.order.update({
-      where: { orderID, customerID },
+      where: { orderID, customerID, stripeCheckout: null },
       data: { status: updateData.status, type: updateData.type },
       include: orderInclude,
     });
@@ -174,7 +180,7 @@ export class OrderRepository {
   delete(orderID: number, customerID: number): Promise<OrderWithItems> {
     return this.client.$transaction(async (transaction) => {
       const order = await transaction.order.findUniqueOrThrow({
-        where: { orderID, customerID },
+        where: { orderID, customerID, stripeCheckout: null },
         include: orderInclude,
       });
 
