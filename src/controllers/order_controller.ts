@@ -198,7 +198,10 @@ export class OrderController {
   }
 }
 
-export function createOrderRouter(orderService: OrderService): Router {
+export function createOrderRouter(
+  orderService: OrderService,
+  stripeCheckoutEnabled = false,
+): Router {
   const router = Router();
   const controller = new OrderController(orderService);
 
@@ -228,7 +231,13 @@ export function createOrderRouter(orderService: OrderService): Router {
   router.get('/:orderID', (req, res: CustomerResponse) =>
     controller.getByID(req, res),
   );
-  router.post('/', (req, res: CustomerResponse) => controller.create(req, res));
+  router.post('/', (req, res: CustomerResponse) => {
+    if (stripeCheckoutEnabled) {
+      res.status(403).json({ error: 'Use Stripe checkout to place an order' });
+      return;
+    }
+    return controller.create(req, res);
+  });
   router.patch('/:orderID', (req, res: CustomerResponse) =>
     controller.update(req, res),
   );

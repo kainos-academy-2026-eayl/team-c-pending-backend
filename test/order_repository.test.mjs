@@ -166,6 +166,31 @@ test('create order rejects product IDs that do not exist', async () => {
   expect(transaction.basketEntry.deleteMany).not.toHaveBeenCalled();
 });
 
+test('Stripe orders create a payment reservation with their order snapshot', async () => {
+  transaction.product.findMany.mockResolvedValue([
+    { productID: 7, price: 4.5, quantity: 2 },
+  ]);
+  const order = { orderID: 1, customerID: 42, orderItems: [] };
+  transaction.order.create.mockResolvedValue(order);
+  await expect(
+    new OrderRepository().createOrder(
+      { customerID: 42, type: 'delivery' },
+      'checkout-id',
+    ),
+  ).resolves.toBe(order);
+  expect(transaction.order.create).toHaveBeenCalledWith(
+    expect.objectContaining({
+      data: expect.objectContaining({
+        status: 'awaiting_payment',
+        stripeCheckout: { create: { id: 'checkout-id' } },
+        orderItems: {
+          create: [{ productID: 7, quantity: 2, unitPrice: 4.5 }],
+        },
+      }),
+    }),
+  );
+});
+
 test('create order rejects an empty basket without writing or clearing it', async () => {
   transaction.basketEntry.findMany.mockResolvedValue([]);
   const data = {
@@ -343,7 +368,7 @@ test('update scopes the order to its customer', async () => {
     repository.updateOrder(1, { status: 'processing' }, 42),
   ).resolves.toBe(order);
   expect(prisma.order.update).toHaveBeenCalledWith({
-    where: { orderID: 1, customerID: 42 },
+    where: { orderID: 1, customerID: 42, stripeCheckout: null },
     data: { status: 'processing' },
     include: orderInclude,
   });
@@ -357,7 +382,7 @@ test('delete removes OrderItems before deleting their order atomically', async (
   await expect(repository.delete(1, 42)).resolves.toBe(order);
 
   expect(transaction.order.findUniqueOrThrow).toHaveBeenCalledWith({
-    where: { orderID: 1, customerID: 42 },
+    where: { orderID: 1, customerID: 42, stripeCheckout: null },
     include: orderInclude,
   });
   expect(transaction.orderItem.deleteMany).toHaveBeenCalledWith({

@@ -7,6 +7,10 @@ vi.mock('../src/prismaClient.ts', () => {
     orderItem: { deleteMany: vi.fn() },
     order: { deleteMany: vi.fn() },
     basketEntry: { deleteMany: vi.fn() },
+    stripeCheckout: {
+      findFirst: vi.fn().mockResolvedValue(null),
+      deleteMany: vi.fn(),
+    },
     customer: {
       findMany: vi.fn(),
       findUnique: vi.fn(),

@@ -24,6 +24,26 @@ if (!Number.isInteger(PORT) || PORT < 0 || PORT > 65535) {
 
 const app = createApp();
 
+const stripeCheckoutService = app.locals?.stripeCheckoutService;
+if (stripeCheckoutService) {
+  let reconciling = false;
+  const reconcile = async () => {
+    if (reconciling) return;
+    reconciling = true;
+    try {
+      await stripeCheckoutService.reconcile();
+    } catch (error) {
+      logger.error('Failed to start Stripe checkout reconciliation', {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    } finally {
+      reconciling = false;
+    }
+  };
+  void reconcile();
+  setInterval(() => void reconcile(), 60 * 1000);
+}
+
 // Check error rate every minute
 setInterval(() => {
   const recentRequests = getRecentRequests();

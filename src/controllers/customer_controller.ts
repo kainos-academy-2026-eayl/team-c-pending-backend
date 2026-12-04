@@ -3,6 +3,7 @@ import { z } from 'zod';
 import type { Customer } from '../generated/prisma/browser';
 import { Prisma } from '../generated/prisma/client';
 import { requireAdmin } from '../middleware/require_admin';
+import { CustomerHasActiveStripeCheckoutError } from '../prisma_repo/customer_repository';
 import prisma from '../prismaClient';
 import type { CustomerService } from '../services/customer_service';
 
@@ -50,6 +51,10 @@ export class CustomerController {
       await this.customerService.delete(result.data.customerID);
       res.sendStatus(204);
     } catch (error) {
+      if (error instanceof CustomerHasActiveStripeCheckoutError) {
+        res.status(409).json({ error: error.message });
+        return;
+      }
       if (error instanceof Prisma.PrismaClientKnownRequestError) {
         if (error.code === 'P2025') {
           res.status(404).json({ error: 'Customer not found' });

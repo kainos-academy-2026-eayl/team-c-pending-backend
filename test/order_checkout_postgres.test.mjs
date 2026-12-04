@@ -41,6 +41,7 @@ describe.skipIf(!connectionString)('checkout against PostgreSQL', () => {
           lastName: 'Customer',
           email: `${randomUUID()}@example.test`,
           password: 'test-hash',
+          role: 'customer',
         },
       });
       customerIDs.push(customer.customerID);
