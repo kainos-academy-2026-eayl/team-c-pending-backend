@@ -1,0 +1,18 @@
+name: Trivy dependency security check
+on:
+    workflow_dispatch:
+    pull_request:
+    push:
+
+jobs:
+    trivy:
+        runs-on: ubuntu-latest
+        steps:
+            - name: Checkout code
+              uses: actions/checkout@v7
+            - name: Install Trivy
+              uses: aquasecurity/setup-trivy@a0e5e8d8f5936915ac0292775f38a64d6fabe7a7
+              with:
+                  version: v0.77.0
+            - name: Run Trivy scan
+              run: trivy fs .
