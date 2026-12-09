@@ -34,13 +34,23 @@ model Product {
 }
 
 model Order {
-  orderID    Int         @id @default(autoincrement())
-  customerID Int
-  status     String      @default("pending")
-  date       DateTime    @default(now())
-  type       String
-  customer   Customer    @relation(fields: [customerID], references: [customerID])
-  orderItems OrderItem[]
+  orderID        Int             @id @default(autoincrement())
+  customerID     Int
+  status         String          @default("pending")
+  date           DateTime        @default(now())
+  type           String
+  customer       Customer        @relation(fields: [customerID], references: [customerID])
+  orderItems     OrderItem[]
+  stripeCheckout StripeCheckout?
+}
+
+model StripeCheckout {
+  id        String   @id @default(uuid())
+  orderID   Int      @unique
+  sessionID String?  @unique
+  state     String   @default("creating")
+  createdAt DateTime @default(now())
+  order     Order    @relation(fields: [orderID], references: [orderID])
 }
 
 model OrderItem {

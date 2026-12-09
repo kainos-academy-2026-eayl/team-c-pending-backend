@@ -2,6 +2,13 @@ import { hash } from 'bcryptjs';
 import type { Customer } from '../generated/prisma/client';
 import prisma from '../prismaClient';
 
+export class CustomerHasActiveStripeCheckoutError extends Error {
+  constructor() {
+    super('Cancel active Stripe checkouts before deleting this customer');
+    this.name = 'CustomerHasActiveStripeCheckoutError';
+  }
+}
+
 export class CustomerRepository {
   // gets all customers from database
   findMany(): Promise<Customer[]> {
@@ -65,6 +72,20 @@ export class CustomerRepository {
   // deletes customer from database
   delete(customerID: number): Promise<Customer> {
     return prisma.$transaction(async (transaction) => {
+      const activeCheckout = await transaction.stripeCheckout.findFirst({
+        where: {
+          order: { customerID },
+          state: { in: ['creating', 'open', 'processing'] },
+        },
+        select: { id: true },
+      });
+      if (activeCheckout) {
+        throw new CustomerHasActiveStripeCheckoutError();
+      }
+
+      await transaction.stripeCheckout.deleteMany({
+        where: { order: { customerID } },
+      });
       await transaction.orderItem.deleteMany({
         where: { order: { customerID } },
       });

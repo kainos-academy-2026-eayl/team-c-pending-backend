@@ -10,7 +10,7 @@ export class ProductRepository {
         itemStatus: { equals: 'active', mode: 'insensitive' },
         order: {
           status: {
-            notIn: ['cancelled', 'canceled', 'refunded'],
+            notIn: ['cancelled', 'canceled', 'refunded', 'awaiting_payment'],
             mode: 'insensitive',
           },
         },

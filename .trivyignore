@@ -1,0 +1,3 @@
+# We don't use regex so the vulnerability doesn't affect us
+# There's no prisma upgrade without breaking changes
+CVE-2026-121707

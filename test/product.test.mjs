@@ -129,7 +129,7 @@ test('best sellers rank by active units and restore database ranking order', asy
       itemStatus: { equals: 'active', mode: 'insensitive' },
       order: {
         status: {
-          notIn: ['cancelled', 'canceled', 'refunded'],
+          notIn: ['cancelled', 'canceled', 'refunded', 'awaiting_payment'],
           mode: 'insensitive',
         },
       },
