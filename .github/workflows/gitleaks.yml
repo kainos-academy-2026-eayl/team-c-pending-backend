@@ -24,4 +24,4 @@ jobs:
             -v "$GITHUB_WORKSPACE:/repo:ro" \
             ghcr.io/gitleaks/gitleaks:v8.30.1 \
             git /repo --redact --exit-code 1 \
-            --log-opts="$BASE_SHA..$HEAD_SHA"
+            --log-opts="-m $BASE_SHA..$HEAD_SHA"
