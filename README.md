@@ -56,6 +56,13 @@ curl http://localhost:3000/health
 
 Use `npm ci` rather than `npm install`. It installs the exact versions recorded in `package-lock.json`, so everyone on the team runs identical dependencies. Use `npm install` only when you are deliberately adding or upgrading a package.
 
+## Secret scanning
+
+The [Secret scanning workflow](.github/workflows/gitleaks.yml) runs Gitleaks
+on every opened, reopened, or updated pull request. It scans all commits unique
+to the pull request, not just the final files, and fails if a secret is detected.
+Findings are redacted in the job logs. No Gitleaks license secret is required.
+
 ## Logging
 
 The backend writes structured JSON logs to the console.
