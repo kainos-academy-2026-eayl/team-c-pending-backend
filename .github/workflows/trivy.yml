@@ -5,6 +5,8 @@ on:
 
 permissions:
   contents: read
+  actions: read
+  security-events: write
 
 jobs:
   trivy:
@@ -16,5 +18,14 @@ jobs:
         uses: aquasecurity/setup-trivy@a0e5e8d8f5936915ac0292775f38a64d6fabe7a7
         with:
           version: v0.77.0
+      - name: Generate Trivy SARIF report
+        id: report
+        run: trivy fs --scanners vuln --severity HIGH,CRITICAL --format sarif --output "${RUNNER_TEMP}/trivy.sarif" .
       - name: Run Trivy scan
         run: trivy fs --scanners vuln --severity HIGH,CRITICAL --exit-code 1 .
+      - name: Upload Trivy results
+        if: ${{ !cancelled() && steps.report.outcome == 'success' }}
+        uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: ${{ runner.temp }}/trivy.sarif
+          category: trivy
