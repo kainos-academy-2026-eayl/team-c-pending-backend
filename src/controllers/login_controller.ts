@@ -31,6 +31,7 @@ loginRouter.post('/login', async (req: Request, res: Response) => {
   const loginSchema = z.object({
     email: z.email(),
     password: z.string().min(1),
+    originalIp: z.string().min(1) // it actually is safe to trust this IP because it comes from the frontend container which has accurate knowledge of the client's IP
   });
   const result = loginSchema.safeParse(req.body);
   // if the result has any errors pass back a 400
@@ -43,23 +44,20 @@ loginRouter.post('/login', async (req: Request, res: Response) => {
   }
 
   const loginService = req.app.locals.loginService;
-  const token = await loginService.login(
+  const loginResult = await loginService.login(
     result.data.email,
     result.data.password,
+    result.data.originalIp
   );
 
-  if (!token) {
+  if (!loginResult.success) {
     res.status(401).json({
-      error: 'Invalid email or password',
+      error: loginResult.message
     });
     return;
   }
 
-  res.status(200).json({
-    accessToken: token,
-    tokenType: 'Bearer',
-    expiresIn: 3600,
-  });
+  res.status(200).json(loginResult);
 });
 
 export default loginRouter;

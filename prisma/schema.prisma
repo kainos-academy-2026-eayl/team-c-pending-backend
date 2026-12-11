@@ -8,15 +8,27 @@ datasource db {
 }
 
 model Customer {
-  customerID    Int           @id @default(autoincrement())
-  firstName     String
-  lastName      String
-  email         String        @unique
-  password      String
-  role          String
-  basketEntries BasketEntry[]
-  orders        Order[]
-  reviews       Review[]
+  customerID       Int                @id @default(autoincrement())
+  firstName        String
+  lastName         String
+  email            String             @unique
+  password         String
+  role             String
+  basketEntries    BasketEntry[]
+  orders           Order[]
+  reviews          Review[]
+  passwordAttempts PasswordAttempts[]
+}
+
+model PasswordAttempts {
+  ip                 String
+  email              String
+  attempts           Int       @default(0)
+  lastAttempt        DateTime?
+  customer           Customer? @relation(fields: [customerCustomerID], references: [customerID])
+  customerCustomerID Int?
+
+  @@id([ip, email])
 }
 
 model Product {
