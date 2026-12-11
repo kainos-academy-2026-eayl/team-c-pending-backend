@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import z from 'zod';
+import { BasketProductUnavailableError } from '../prisma_repo/basket_repository';
 
 const router = Router();
 
@@ -45,7 +46,15 @@ router.post('/:productID', async (req, res) => {
   }
 
   const basketService = await req.app.locals.basketService;
-  await basketService.updateQuantity(customerID, productID, quantity);
+  try {
+    await basketService.updateQuantity(customerID, productID, quantity);
+  } catch (error) {
+    if (error instanceof BasketProductUnavailableError) {
+      res.status(409).json({ error: error.message });
+      return;
+    }
+    throw error;
+  }
   res.status(200).json(await basketService.getBasket(customerID));
 });
 

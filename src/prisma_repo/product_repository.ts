@@ -1,13 +1,23 @@
-import type { Product } from '../generated/prisma/client';
+import type { PrismaClient, Product } from '../generated/prisma/client';
 import prisma from '../prismaClient';
 
+export class ProductVisibilityBlockedError extends Error {
+  constructor() {
+    super(
+      'The product cannot be hidden while a checkout is being prepared or a payment is processing. Please retry.',
+    );
+  }
+}
+
 export class ProductRepository {
+  constructor(private client: PrismaClient = prisma) {}
   async findBestSellers(): Promise<Product[]> {
-    const rankings = await prisma.orderItem.groupBy({
+    const rankings = await this.client.orderItem.groupBy({
       by: ['productID'],
       where: {
         quantity: { gt: 0 },
         itemStatus: { equals: 'active', mode: 'insensitive' },
+        product: { hide: false },
         order: {
           status: {
             notIn: ['cancelled', 'canceled', 'refunded', 'awaiting_payment'],
@@ -24,37 +34,39 @@ export class ProductRepository {
       return [];
     }
 
-    const products = await prisma.product.findMany({
+    const products = await this.client.product.findMany({
       where: { productID: { in: rankings.map(({ productID }) => productID) } },
     });
     const productsByID = new Map(
       products.map((product) => [product.productID, product]),
     );
-    return rankings.map(({ productID }) => {
-      const product = productsByID.get(productID);
-      if (!product) {
-        throw new Error(`Ranked product ${productID} no longer exists`);
-      }
-      return product;
-    });
+    return rankings
+      .map(({ productID }) => {
+        const product = productsByID.get(productID);
+        if (!product) {
+          throw new Error(`Ranked product ${productID} no longer exists`);
+        }
+        return product;
+      })
+      .filter((product) => !product.hide);
   }
 
   // gets visible products for customer browsing
   findMany(): Promise<Product[]> {
-    return prisma.product.findMany({ where: { hide: false } });
+    return this.client.product.findMany({ where: { hide: false } });
   }
 
   findManyForAdmin(): Promise<Product[]> {
-    return prisma.product.findMany();
+    return this.client.product.findMany();
   }
 
   findByCategory(category: string): Promise<Product[]> {
-    return prisma.product.findMany({ where: { category, hide: false } });
+    return this.client.product.findMany({ where: { category, hide: false } });
   }
   //finds specific products with IDs
   findByID(productID: number) {
-    return prisma.product.findUnique({
-      where: { productID },
+    return this.client.product.findUnique({
+      where: { productID, hide: false },
       include: {
         reviews: {
           include: {
@@ -76,7 +88,7 @@ export class ProductRepository {
     quantity: number;
     image: string | null;
   }): Promise<Product> {
-    return prisma.product.create({ data });
+    return this.client.product.create({ data });
   }
 
   // updates product in database
@@ -91,18 +103,39 @@ export class ProductRepository {
       image?: string | null;
       hide: boolean;
     }>,
+    prepareHide?: (
+      checkouts: { id: string; sessionID: string | null; state: string }[],
+    ) => Promise<void>,
   ): Promise<Product> {
-    return prisma.product.update({
-      where: { productID },
-      data:
-        data.hide === true
-          ? { ...data, basketEntries: { deleteMany: {} } }
-          : data,
-    });
+    if (data.hide !== true) {
+      return this.client.product.update({ where: { productID }, data });
+    }
+
+    return this.client.$transaction(
+      async (transaction) => {
+        const product = await transaction.product.update({
+          where: { productID },
+          data: { ...data, basketEntries: { deleteMany: {} } },
+        });
+        const checkouts = await transaction.stripeCheckout.findMany({
+          where: {
+            state: { in: ['creating', 'open', 'processing'] },
+            order: { orderItems: { some: { productID } } },
+          },
+          select: { id: true, sessionID: true, state: true },
+        });
+        if (checkouts.length > 0) {
+          if (!prepareHide) throw new ProductVisibilityBlockedError();
+          await prepareHide(checkouts);
+        }
+        return product;
+      },
+      { timeout: 120000 },
+    );
   }
 
   async getProductCategories() {
-    const categories = await prisma.product.findMany({
+    const categories = await this.client.product.findMany({
       where: { hide: false },
       distinct: ['category'],
       select: { category: true },

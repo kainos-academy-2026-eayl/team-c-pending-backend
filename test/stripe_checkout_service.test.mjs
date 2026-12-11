@@ -1,3 +1,4 @@
+import { createHmac } from 'node:crypto';
 import Stripe from 'stripe';
 import { expect, test, vi } from 'vitest';
 import logger from '../src/lib/logger.ts';
@@ -29,7 +30,12 @@ function setup() {
       sessions: {
         create: vi.fn(),
         expire: vi.fn(),
-        retrieve: vi.fn(),
+        retrieve: vi.fn().mockResolvedValue({
+          ...session,
+          status: 'open',
+          payment_status: 'unpaid',
+          url: 'https://checkout.stripe.com/test',
+        }),
       },
     },
   };
@@ -47,6 +53,7 @@ function setup() {
     orders,
     checkouts,
     'http://localhost:3001',
+    'test-cancellation-secret',
   );
   return { stripe, orders, checkouts, service };
 }
@@ -100,6 +107,103 @@ test('checkout status is looked up for the authenticated customer', async () => 
   );
 });
 
+test('product hiding expires an open checkout without changing its payment state first', async () => {
+  const { stripe, checkouts, service } = setup();
+  const expired = { ...session, status: 'expired', payment_status: 'unpaid' };
+  stripe.checkout.sessions.expire.mockResolvedValue(expired);
+  await expect(service.expireForProduct(checkoutID, 'cs_test')).resolves.toBe(
+    expired,
+  );
+  expect(checkouts.finish).not.toHaveBeenCalled();
+  await service.settleExpiredSession(expired);
+  expect(checkouts.finish).toHaveBeenCalledWith(
+    checkoutID,
+    'cs_test',
+    'cancelled',
+  );
+});
+
+test('product hiding blocks an unpaid completed Stripe session', async () => {
+  const { stripe, service } = setup();
+  stripe.checkout.sessions.retrieve.mockResolvedValue({
+    ...session,
+    status: 'complete',
+    payment_status: 'unpaid',
+  });
+  await expect(service.expireForProduct(checkoutID, 'cs_test')).resolves.toBe(
+    'processing',
+  );
+  expect(stripe.checkout.sessions.expire).not.toHaveBeenCalled();
+});
+
+test('product hiding handles a payment completing during expiry', async () => {
+  const { stripe, service } = setup();
+  stripe.checkout.sessions.expire.mockRejectedValue(
+    new Stripe.errors.StripeInvalidRequestError({
+      message: 'Session complete',
+    }),
+  );
+  stripe.checkout.sessions.retrieve
+    .mockResolvedValueOnce({
+      ...session,
+      status: 'open',
+      payment_status: 'unpaid',
+    })
+    .mockResolvedValueOnce({
+      ...session,
+      status: 'complete',
+      payment_status: 'unpaid',
+    });
+  await expect(service.expireForProduct(checkoutID, 'cs_test')).resolves.toBe(
+    'processing',
+  );
+});
+
+test('product hiding does not expire an already paid session', async () => {
+  const { stripe, service } = setup();
+  stripe.checkout.sessions.retrieve.mockResolvedValue(session);
+  await expect(service.expireForProduct(checkoutID, 'cs_test')).resolves.toBe(
+    'paid',
+  );
+  expect(stripe.checkout.sessions.expire).not.toHaveBeenCalled();
+});
+
+test.each([
+  ['live mode', { ...session, livemode: true }],
+  ['wrong session', { ...session, id: 'cs_other' }],
+  ['wrong checkout', { ...session, metadata: { checkoutID: 'other' } }],
+])(
+  'product hiding rejects a Stripe session with %s',
+  async (_label, invalid) => {
+    const { stripe, service } = setup();
+    stripe.checkout.sessions.retrieve.mockResolvedValue(invalid);
+    await expect(
+      service.expireForProduct(checkoutID, 'cs_test'),
+    ).rejects.toThrow('does not match');
+    expect(stripe.checkout.sessions.expire).not.toHaveBeenCalled();
+  },
+);
+
+test('product hiding propagates unexpected Stripe expiry failures', async () => {
+  const { stripe, service } = setup();
+  const error = new Error('Stripe unavailable');
+  stripe.checkout.sessions.expire.mockRejectedValue(error);
+  await expect(service.expireForProduct(checkoutID, 'cs_test')).rejects.toBe(
+    error,
+  );
+});
+
+test('product hiding rejects an unrecognised Stripe session status', async () => {
+  const { stripe, service } = setup();
+  stripe.checkout.sessions.retrieve.mockResolvedValue({
+    ...session,
+    status: null,
+  });
+  await expect(service.expireForProduct(checkoutID, 'cs_test')).rejects.toThrow(
+    'Unable to expire',
+  );
+});
+
 test('checkout creation refuses to attach a session to a conflicting reservation', async () => {
   const { stripe, checkouts, service } = setup();
   stripe.checkout.sessions.create.mockResolvedValue({
@@ -118,24 +222,46 @@ test('an already attached matching session is safe to return after a race', asyn
     url: 'https://checkout.stripe.com/test',
   });
   checkouts.attachSession.mockResolvedValue({ count: 0 });
-  await expect(service.create(42)).resolves.toBe(
-    'https://checkout.stripe.com/test',
-  );
+  await expect(service.create(42)).resolves.toEqual({
+    url: 'https://checkout.stripe.com/test',
+    checkoutID: expect.any(String),
+  });
   expect(checkouts.finish).not.toHaveBeenCalled();
 });
 
 test('checkout creation uses the Stripe URL after attaching its session', async () => {
-  const { stripe, checkouts, service } = setup();
+  const { stripe, orders, checkouts, service } = setup();
   stripe.checkout.sessions.create.mockResolvedValue({
     ...session,
     url: 'https://checkout.stripe.com/test',
   });
-  await expect(service.create(42)).resolves.toBe(
-    'https://checkout.stripe.com/test',
-  );
+  await expect(service.create(42)).resolves.toEqual({
+    url: 'https://checkout.stripe.com/test',
+    checkoutID: expect.any(String),
+  });
   expect(checkouts.attachSession).toHaveBeenCalledWith(
     expect.any(String),
     'cs_test',
+  );
+  const id = orders.createOrder.mock.calls[0][1];
+  const parameters = stripe.checkout.sessions.create.mock.calls[0][0];
+  const cancelURL = new URL(parameters.cancel_url);
+  expect(cancelURL.origin).toBe('http://localhost:3001');
+  expect(cancelURL.pathname).toBe('/checkout/cancel');
+  expect(cancelURL.searchParams.get('checkout')).toBe(id);
+  expect(cancelURL.searchParams.get('token')).toBe(
+    createHmac('sha256', 'test-cancellation-secret')
+      .update(`stripe-checkout-cancel:${id}`)
+      .digest('hex'),
+  );
+  expect(parameters.custom_text.submit.message).toContain(
+    'No real payments are taken',
+  );
+  expect(parameters.custom_text.submit.message).toContain(
+    '4242 4242 4242 4242',
+  );
+  expect(parameters.custom_text.submit.message).toContain(
+    'Never enter real card details',
   );
 });
 
@@ -300,6 +426,12 @@ test('reconciliation attaches and processes a recovered completed session', asyn
     'cs_test',
     'paid',
   );
+  const cancelURL = new URL(
+    stripe.checkout.sessions.create.mock.calls[0][0].cancel_url,
+  );
+  expect(cancelURL.searchParams.get('token')).toBe(
+    service.cancellationToken(checkoutID),
+  );
 });
 
 test.each([
@@ -451,3 +583,182 @@ test('cancellation is idempotent and only releases stock after Stripe expires th
     'cancelled',
   );
 });
+
+test.each(['paid', 'unpaid'])(
+  'return cancellation preserves a completed %s payment before its webhook arrives',
+  async (paymentStatus) => {
+    const { stripe, checkouts, service } = setup();
+    checkouts.findForCustomer.mockResolvedValue(checkout);
+    stripe.checkout.sessions.retrieve.mockResolvedValue({
+      ...session,
+      payment_status: paymentStatus,
+    });
+    await expect(service.cancel(checkoutID, 42)).resolves.toBe(
+      paymentStatus === 'paid' ? 'paid' : 'processing',
+    );
+    expect(stripe.checkout.sessions.expire).not.toHaveBeenCalled();
+    if (paymentStatus === 'paid') {
+      expect(checkouts.finish).toHaveBeenCalledWith(
+        checkoutID,
+        'cs_test',
+        'paid',
+      );
+    } else {
+      expect(checkouts.markProcessing).toHaveBeenCalledWith(
+        checkoutID,
+        'cs_test',
+      );
+      expect(checkouts.finish).not.toHaveBeenCalled();
+    }
+  },
+);
+
+test('cancellation restores an already expired session without expiring it again', async () => {
+  const { stripe, checkouts, service } = setup();
+  checkouts.findForCustomer.mockResolvedValue(checkout);
+  stripe.checkout.sessions.retrieve.mockResolvedValue({
+    ...session,
+    status: 'expired',
+    payment_status: 'unpaid',
+  });
+  await expect(service.cancel(checkoutID, 42)).resolves.toBe('cancelled');
+  expect(stripe.checkout.sessions.expire).not.toHaveBeenCalled();
+});
+
+test.each([
+  ['complete', 'paid', 'paid'],
+  ['complete', 'unpaid', 'processing'],
+  ['expired', 'unpaid', 'cancelled'],
+])(
+  'cancellation reconciles a %s/%s session that changed while expiring',
+  async (status, paymentStatus, outcome) => {
+    const { stripe, checkouts, service } = setup();
+    checkouts.findForCustomer.mockResolvedValue(checkout);
+    stripe.checkout.sessions.retrieve
+      .mockResolvedValueOnce({ ...session, status: 'open' })
+      .mockResolvedValueOnce({
+        ...session,
+        status,
+        payment_status: paymentStatus,
+      });
+    stripe.checkout.sessions.expire.mockRejectedValue(
+      new Stripe.errors.StripeInvalidRequestError({
+        message: 'Session is no longer open',
+      }),
+    );
+    await expect(service.cancel(checkoutID, 42)).resolves.toBe(outcome);
+    if (outcome === 'processing') {
+      expect(checkouts.markProcessing).toHaveBeenCalledWith(
+        checkoutID,
+        'cs_test',
+      );
+    } else {
+      expect(checkouts.finish).toHaveBeenCalledWith(
+        checkoutID,
+        'cs_test',
+        outcome,
+      );
+    }
+  },
+);
+
+test('cancellation surfaces an expiry failure if the session remains open', async () => {
+  const { stripe, checkouts, service } = setup();
+  checkouts.findForCustomer.mockResolvedValue(checkout);
+  stripe.checkout.sessions.expire.mockRejectedValue(
+    new Stripe.errors.StripeInvalidRequestError({
+      message: 'Session could not expire',
+    }),
+  );
+  await expect(service.cancel(checkoutID, 42)).rejects.toThrow(
+    'could not expire',
+  );
+});
+
+test('cancellation surfaces unexpected Stripe expiry failures', async () => {
+  const { stripe, checkouts, service } = setup();
+  checkouts.findForCustomer.mockResolvedValue(checkout);
+  stripe.checkout.sessions.expire.mockRejectedValue(
+    new Error('Network failed'),
+  );
+  await expect(service.cancel(checkoutID, 42)).rejects.toThrow(
+    'Network failed',
+  );
+});
+
+test('cancellation rejects a live session returned after an expiry race', async () => {
+  const { stripe, checkouts, service } = setup();
+  checkouts.findForCustomer.mockResolvedValue(checkout);
+  stripe.checkout.sessions.retrieve
+    .mockResolvedValueOnce({ ...session, status: 'open' })
+    .mockResolvedValueOnce({ ...session, livemode: true });
+  stripe.checkout.sessions.expire.mockRejectedValue(
+    new Stripe.errors.StripeInvalidRequestError({
+      message: 'Session is no longer open',
+    }),
+  );
+  await expect(service.cancel(checkoutID, 42)).rejects.toThrow('Live Stripe');
+});
+test('cancellation rejects a live session without changing its reservation', async () => {
+  const { stripe, checkouts, service } = setup();
+  checkouts.findForCustomer.mockResolvedValue(checkout);
+  stripe.checkout.sessions.retrieve.mockResolvedValue({
+    ...session,
+    livemode: true,
+  });
+  await expect(service.cancel(checkoutID, 42)).rejects.toThrow('Live Stripe');
+  expect(stripe.checkout.sessions.expire).not.toHaveBeenCalled();
+  expect(checkouts.finish).not.toHaveBeenCalled();
+});
+
+test('resuming a checkout requires ownership and a usable sandbox session', async () => {
+  const { stripe, checkouts, service } = setup();
+  checkouts.findForCustomer
+    .mockResolvedValueOnce(null)
+    .mockResolvedValueOnce({ ...checkout, state: 'paid' })
+    .mockResolvedValueOnce({ ...checkout, sessionID: null })
+    .mockResolvedValue(checkout);
+  await expect(service.resume(checkoutID, 42)).rejects.toThrow('not found');
+  await expect(service.resume(checkoutID, 42)).resolves.toEqual({
+    state: 'paid',
+  });
+  await expect(service.resume(checkoutID, 42)).resolves.toEqual({
+    state: 'open',
+  });
+  await expect(service.resume(checkoutID, 42)).resolves.toEqual({
+    url: 'https://checkout.stripe.com/test',
+  });
+  stripe.checkout.sessions.retrieve.mockResolvedValue({
+    ...session,
+    status: 'open',
+    livemode: true,
+  });
+  await expect(service.resume(checkoutID, 42)).rejects.toThrow('Live Stripe');
+  stripe.checkout.sessions.retrieve.mockResolvedValue({
+    ...session,
+    status: 'open',
+    url: null,
+  });
+  await expect(service.resume(checkoutID, 42)).rejects.toThrow(
+    'URL is unavailable',
+  );
+});
+
+test.each([
+  ['expired', 'unpaid', 'cancelled'],
+  ['complete', 'paid', 'paid'],
+  ['complete', 'unpaid', 'processing'],
+])(
+  'resuming a %s/%s session reconciles it instead of returning a stale payment URL',
+  async (status, paymentStatus, state) => {
+    const { stripe, checkouts, service } = setup();
+    checkouts.findForCustomer.mockResolvedValue(checkout);
+    stripe.checkout.sessions.retrieve.mockResolvedValue({
+      ...session,
+      status,
+      payment_status: paymentStatus,
+    });
+    await expect(service.resume(checkoutID, 42)).resolves.toEqual({ state });
+    expect(stripe.checkout.sessions.expire).not.toHaveBeenCalled();
+  },
+);

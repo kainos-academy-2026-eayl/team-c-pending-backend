@@ -155,9 +155,9 @@ Do not point it at a production database.
 
 ### Local Stripe test checkout
 
-Stripe Checkout is disabled by default. When enabled it accepts **test keys
-only** and requires a loopback frontend origin and PostgreSQL host. Do not use
-this implementation for live payments. Stripe Tax is not enabled.
+Stripe Checkout is disabled by default and accepts **test keys only**. Local
+mode (the default) requires a loopback frontend origin and PostgreSQL host.
+Do not use this implementation for live payments. Stripe Tax is not enabled.
 
 Apply the migrations to a **dedicated local test database**, not a shared or
 deployed database, and regenerate Prisma Client. Configure these environment
@@ -176,9 +176,9 @@ This checkout has a private, ignored `.env.stripe.local` file for those values.
 Create a restricted key in the selected Stripe sandbox with Checkout Sessions
 write and Payment Intents read access. Never commit keys or paste them into
 chat. The Stripe CLI must be signed into the same sandbox. Run
-`stripe listen --forward-to localhost:3100/stripe/webhook` and put its printed
-signing secret in `STRIPE_WEBHOOK_SECRET`; do not share that secret. Keep the
-listener running while testing.
+`stripe listen --events checkout.session.completed,checkout.session.expired,checkout.session.async_payment_succeeded,checkout.session.async_payment_failed --forward-to localhost:3100/stripe/webhook`
+and put its printed signing secret in `STRIPE_WEBHOOK_SECRET`; do not share that
+secret. Keep the listener running while testing.
 
 Start the backend from this directory:
 
@@ -194,14 +194,33 @@ Configure and start the frontend as described in its README.
 Checkout reserves stock and snapshots server-side prices in GBP. The basket is
 cleared when the reservation is created. A verified webhook marks the order paid;
 returning to the website alone does not. Expired or explicitly cancelled
-sessions, and asynchronous payment failures, release stock and return the
-reserved quantities to the basket without overwriting subsequent basket changes.
+sessions, and asynchronous payment failures, release stock and return still-visible
+items to the basket without overwriting subsequent basket changes.
+New Stripe sessions display the sandbox disclosure and test-card instructions on
+the hosted payment page. Their cancellation return URLs include a checkout-specific
+HMAC token derived from the webhook secret. The authenticated status endpoint
+returns the expected token so the frontend can verify the return before
+automatically submitting its same-origin cancellation form. Unsigned or older
+return links retain manual cancellation, and GET requests do not cancel orders.
+Creation returns `{ url, checkoutID }` so the frontend can track its own tab's
+checkout. Authenticated `POST /stripe/checkout/:id/resume` retrieves the same
+session, or reconciles a completed/expired session instead of returning a stale
+payment link. Cancellation checks Stripe first: a payment already completed or
+processing is reconciled and reported as a conflict, never falsely reported as
+cancelled. Order responses include only the checkout ID/state needed for recovery
+controls, not its Stripe session ID.
 A card decline can be retried in Stripe, so its reservation remains until the
 session is cancelled or expires. The backend periodically reconciles unfinished
 session creation requests and Stripe session states while it is running. It keeps
 stock reserved while an asynchronous payment is still processing. If an
 uncertain session cannot be recovered, the reservation remains in place and the
 failure is logged for investigation.
+
+Hiding a product expires its open unpaid checkout sessions before the product
+is hidden. A checkout being created or a payment processing blocks hiding; retry
+after it resolves. Stripe failures also block hiding. Some sessions may already
+have expired if a later session prevents the update. See the
+[payment integrity audit](STRIPE-PAYMENT-INTEGRITY-AUDIT.md) for scope and limits.
 
 Orders belonging to Stripe checkouts cannot be changed or deleted through the
 legacy order endpoints. When Stripe checkout is enabled, creating an order
@@ -212,6 +231,36 @@ payments to Stripe.
 Administrators must cancel active Stripe checkouts before deleting their
 customer account. Completed and cancelled Stripe checkout records are removed
 with the customer's orders.
+
+### Hosted dev sandbox checkout
+
+The same checkout can run on the Azure dev site without taking real payments.
+Keep the test key and webhook checks enabled. In addition to the checkout
+settings above, configure:
+
+```text
+STRIPE_CHECKOUT_MODE=dev
+STRIPE_FRONTEND_ORIGIN=<exact HTTPS frontend origin, without a trailing slash>
+STRIPE_DEV_DATABASE_HOST=<exact dev PostgreSQL hostname>
+DATABASE_URL=<dev PostgreSQL URL with sslmode=verify-full>
+```
+
+Dev mode rejects a different database host, host/address query overrides,
+non-PostgreSQL URLs and an HTTP frontend. Localhost is not accepted in dev
+mode. Other mode names are rejected.
+
+The backend stays private. Register the public frontend's `/stripe/webhook`
+URL in the same Stripe sandbox. The frontend relays the unmodified payload and
+signature here; the backend still verifies the signature and rejects live
+events. Use the signing secret for that registered endpoint, not the Stripe
+CLI listener's secret. Store the restricted sandbox key and signing secret in
+Azure Key Vault.
+
+Before enabling checkout, check migration status and apply committed migrations
+using `npx prisma migrate status --config prisma7.config.ts` and
+`npx prisma migrate deploy --config prisma7.config.ts` against the intended dev
+database. Do not use `db push --force-reset` or seed shared data. Follow the
+infrastructure README for the rollout order.
 
 ### Sample orders
 

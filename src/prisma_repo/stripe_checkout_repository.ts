@@ -69,10 +69,11 @@ export class StripeCheckoutRepository {
       });
       if (outcome === 'cancelled') {
         for (const item of checkout.order.orderItems) {
-          await transaction.product.update({
+          const product = await transaction.product.update({
             where: { productID: item.productID },
             data: { quantity: { increment: item.quantity } },
           });
+          if (product.hide) continue;
           await transaction.basketEntry.upsert({
             where: {
               customerID_productID: {

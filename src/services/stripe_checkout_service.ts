@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHmac, randomUUID } from 'node:crypto';
 import Stripe from 'stripe';
 import logger from '../lib/logger';
 import type { OrderRepository } from '../prisma_repo/order_repository';
@@ -20,9 +20,12 @@ export class StripeCheckoutService {
     private orders: OrderRepository,
     private checkouts: StripeCheckoutRepository,
     private frontendOrigin: string,
+    private cancellationSecret: string,
   ) {}
 
-  async create(customerID: number): Promise<string> {
+  async create(
+    customerID: number,
+  ): Promise<{ url: string; checkoutID: string }> {
     const id = randomUUID();
     const order = await this.orders.createOrder(
       { customerID, type: 'delivery' },
@@ -53,16 +56,19 @@ export class StripeCheckoutService {
     if (attached.count !== 1) {
       const current = await this.checkouts.find(id);
       if (current?.state === 'open' && current.sessionID === session.id) {
-        return url;
+        return { url, checkoutID: id };
       }
       throw new Error('Checkout reservation is no longer available');
     }
-    return url;
+    return { url, checkoutID: id };
   }
 
   private createStripeSession(
     id: string,
-    order: Awaited<ReturnType<OrderRepository['createOrder']>>,
+    order: Pick<
+      Awaited<ReturnType<OrderRepository['createOrder']>>,
+      'date' | 'orderItems'
+    >,
   ): Promise<Stripe.Checkout.Session> {
     const lineItems = order.orderItems.map((item) => {
       const unitAmount = Math.round(item.unitPrice * 100);
@@ -87,10 +93,16 @@ export class StripeCheckoutService {
         mode: 'payment',
         line_items: lineItems,
         adaptive_pricing: { enabled: false },
+        custom_text: {
+          submit: {
+            message:
+              'Demo checkout - test cards only. No real payments are taken. Use 4242 4242 4242 4242 with a future expiry and any three-digit CVC. Never enter real card details.',
+          },
+        },
         metadata: { checkoutID: id },
         integration_identifier: integrationIdentifier(id),
         success_url: `${this.frontendOrigin}/confirmation?checkout=${id}`,
-        cancel_url: `${this.frontendOrigin}/checkout/cancel?checkout=${id}`,
+        cancel_url: `${this.frontendOrigin}/checkout/cancel?checkout=${id}&token=${this.cancellationToken(id)}`,
         expires_at: Math.floor(order.date.getTime() / 1000) + 35 * 60,
       },
       { idempotencyKey: `checkout-${id}` },
@@ -109,17 +121,116 @@ export class StripeCheckoutService {
     return this.checkouts.findForCustomer(id, customerID);
   }
 
-  async cancel(id: string, customerID: number): Promise<void> {
+  cancellationToken(id: string): string {
+    return createHmac('sha256', this.cancellationSecret)
+      .update(`stripe-checkout-cancel:${id}`)
+      .digest('hex');
+  }
+
+  async expireForProduct(
+    id: string,
+    sessionID: string,
+  ): Promise<Stripe.Checkout.Session | 'paid' | 'processing'> {
+    let session = await this.stripe.checkout.sessions.retrieve(sessionID);
+    const validate = () => {
+      if (
+        session.livemode ||
+        session.id !== sessionID ||
+        session.metadata?.checkoutID !== id
+      ) {
+        throw new Error('Stripe session does not match the checkout');
+      }
+    };
+    validate();
+    if (session.status === 'open') {
+      try {
+        session = await this.stripe.checkout.sessions.expire(sessionID);
+      } catch (error) {
+        if (!(error instanceof Stripe.errors.StripeInvalidRequestError))
+          throw error;
+        session = await this.stripe.checkout.sessions.retrieve(sessionID);
+      }
+      validate();
+    }
+    if (session.status === 'expired') return session;
+    if (session.status === 'complete') {
+      return session.payment_status === 'paid' ? 'paid' : 'processing';
+    }
+    throw new Error('Unable to expire the Stripe checkout');
+  }
+
+  async settleExpiredSession(session: Stripe.Checkout.Session): Promise<void> {
+    await this.processSession(session, 'checkout.session.expired');
+  }
+
+  async resume(
+    id: string,
+    customerID: number,
+  ): Promise<{ url: string } | { state: string }> {
     const checkout = await this.checkouts.findForCustomer(id, customerID);
     if (!checkout) throw new Error('Checkout not found');
-    if (checkout.state === 'cancelled') return;
+    if (checkout.state !== 'open' || !checkout.sessionID) {
+      return { state: checkout.state };
+    }
+    const session = await this.stripe.checkout.sessions.retrieve(
+      checkout.sessionID,
+    );
+    if (session.livemode)
+      throw new Error('Live Stripe sessions are not accepted');
+    if (session.status === 'expired') {
+      await this.processSession(session, 'checkout.session.expired');
+      return { state: 'cancelled' };
+    }
+    if (session.status === 'complete') {
+      await this.processSession(session, 'checkout.session.completed');
+      return {
+        state: session.payment_status === 'paid' ? 'paid' : 'processing',
+      };
+    }
+    if (!session.url) throw new Error('Stripe checkout URL is unavailable');
+    return { url: session.url };
+  }
+
+  async cancel(id: string, customerID: number): Promise<string> {
+    const checkout = await this.checkouts.findForCustomer(id, customerID);
+    if (!checkout) throw new Error('Checkout not found');
+    if (checkout.state === 'cancelled') return 'cancelled';
     if (checkout.state !== 'open' || !checkout.sessionID) {
       throw new Error('This checkout can no longer be cancelled');
     }
-    const session = await this.stripe.checkout.sessions.expire(
+    const current = await this.stripe.checkout.sessions.retrieve(
       checkout.sessionID,
     );
+    if (current.livemode)
+      throw new Error('Live Stripe sessions are not accepted');
+    if (current.status === 'complete') {
+      await this.processSession(current, 'checkout.session.completed');
+      return current.payment_status === 'paid' ? 'paid' : 'processing';
+    }
+    let session = current;
+    if (session.status !== 'expired') {
+      try {
+        session = await this.stripe.checkout.sessions.expire(
+          checkout.sessionID,
+        );
+      } catch (error) {
+        if (!(error instanceof Stripe.errors.StripeInvalidRequestError)) {
+          throw error;
+        }
+        session = await this.stripe.checkout.sessions.retrieve(
+          checkout.sessionID,
+        );
+        if (session.livemode)
+          throw new Error('Live Stripe sessions are not accepted');
+        if (session.status === 'complete') {
+          await this.processSession(session, 'checkout.session.completed');
+          return session.payment_status === 'paid' ? 'paid' : 'processing';
+        }
+        if (session.status !== 'expired') throw error;
+      }
+    }
     await this.processSession(session, 'checkout.session.expired');
+    return 'cancelled';
   }
 
   async processEvent(event: Stripe.Event): Promise<void> {

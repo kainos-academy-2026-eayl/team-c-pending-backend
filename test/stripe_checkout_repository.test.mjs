@@ -14,7 +14,7 @@ function setup() {
       updateMany: vi.fn().mockResolvedValue({ count: 1 }),
     },
     order: { update: vi.fn() },
-    product: { update: vi.fn() },
+    product: { update: vi.fn().mockResolvedValue({ hide: false }) },
     basketEntry: { upsert: vi.fn() },
   };
   const client = {
@@ -58,6 +58,14 @@ test('checkout access is scoped to the customer and session transitions are cond
       where: { state: { in: ['creating', 'open', 'processing'] } },
     }),
   );
+});
+
+test('cancellation restores stock but does not restore hidden products to the basket', async () => {
+  const { transaction, repository } = setup();
+  transaction.product.update.mockResolvedValue({ hide: true });
+  await repository.finish('checkout', 'cs_test', 'cancelled');
+  expect(transaction.product.update).toHaveBeenCalledOnce();
+  expect(transaction.basketEntry.upsert).not.toHaveBeenCalled();
 });
 
 test('cancellation restores reserved stock and merges basket quantities once', async () => {
