@@ -129,7 +129,7 @@ export class LoginService {
       ? await compare(password, customer.password)
       : false;
 
-    if (!passwordMatches) {
+    if (!passwordMatches || !customer) {
       return { success: false, message: 'Incorrect username or password' };
     } else {
       await prisma.passwordAttempts.deleteMany({
@@ -140,7 +140,7 @@ export class LoginService {
       });
     }
 
-    return { success: true, token: this.issueToken(customer?.customerID) };
+    return { success: true, token: this.issueToken(customer.customerID) };
   }
   issueToken(customerID: number | string): string {
     return jwt.sign({}, this.jwtSecret, {
