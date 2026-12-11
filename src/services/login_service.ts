@@ -8,7 +8,7 @@ export class LoginService {
   constructor(
     private customerRepository: CustomerRepository,
     private jwtSecret: string,
-  ) { }
+  ) {}
 
   async getCustomerDetailsFromToken(
     token: string,
@@ -70,7 +70,7 @@ export class LoginService {
     password: string,
     ip: string,
   ): Promise<
-    { success: true; token: string; } | { success: false; message: string; }
+    { success: true; token: string } | { success: false; message: string }
   > {
     const customer = await this.customerRepository.findByEmail(email);
 
@@ -86,8 +86,7 @@ export class LoginService {
     if (passwordAttempts) {
       if (
         passwordAttempts.lastAttempt &&
-        new Date().getTime() - passwordAttempts.lastAttempt.getTime() >
-        60 * 60 * 1000
+        Date.now() - passwordAttempts.lastAttempt.getTime() > 60 * 60 * 1000
       ) {
         await prisma.passwordAttempts.update({
           where: {
@@ -141,7 +140,7 @@ export class LoginService {
       });
     }
 
-    return { success: true, token: this.issueToken(customer!.customerID) };
+    return { success: true, token: this.issueToken(customer?.customerID) };
   }
   issueToken(customerID: number | string): string {
     return jwt.sign({}, this.jwtSecret, {
