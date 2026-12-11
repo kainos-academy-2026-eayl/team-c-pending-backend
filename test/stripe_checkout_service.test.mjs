@@ -762,3 +762,45 @@ test.each([
     expect(stripe.checkout.sessions.expire).not.toHaveBeenCalled();
   },
 );
+
+test.each(['requires_payment_method', 'canceled'])(
+  'resume and cancellation settle failed asynchronous payment %s',
+  async (intentStatus) => {
+    for (const action of ['resume', 'cancel', 'cancel race']) {
+      const { stripe, checkouts, service } = setup();
+      checkouts.findForCustomer.mockResolvedValue(checkout);
+      const failed = {
+        ...session,
+        payment_status: 'unpaid',
+        payment_intent: { status: intentStatus },
+      };
+      if (action === 'cancel race') {
+        stripe.checkout.sessions.retrieve
+          .mockResolvedValueOnce({ ...session, status: 'open' })
+          .mockResolvedValueOnce(failed);
+        stripe.checkout.sessions.expire.mockRejectedValue(
+          new Stripe.errors.StripeInvalidRequestError({ message: 'Complete' }),
+        );
+      } else {
+        stripe.checkout.sessions.retrieve.mockResolvedValue(failed);
+      }
+      const result =
+        action === 'resume'
+          ? await service.resume(checkoutID, 42)
+          : await service.cancel(checkoutID, 42);
+      expect(result).toEqual(
+        action === 'resume' ? { state: 'cancelled' } : 'cancelled',
+      );
+      expect(stripe.checkout.sessions.retrieve).toHaveBeenLastCalledWith(
+        'cs_test',
+        { expand: ['payment_intent'] },
+      );
+      expect(checkouts.finish).toHaveBeenCalledExactlyOnceWith(
+        checkoutID,
+        'cs_test',
+        'cancelled',
+      );
+      expect(checkouts.markProcessing).not.toHaveBeenCalled();
+    }
+  },
+);

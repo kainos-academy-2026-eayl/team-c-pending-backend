@@ -174,6 +174,7 @@ export class StripeCheckoutService {
     }
     const session = await this.stripe.checkout.sessions.retrieve(
       checkout.sessionID,
+      { expand: ['payment_intent'] },
     );
     if (session.livemode)
       throw new Error('Live Stripe sessions are not accepted');
@@ -182,10 +183,7 @@ export class StripeCheckoutService {
       return { state: 'cancelled' };
     }
     if (session.status === 'complete') {
-      await this.processSession(session, 'checkout.session.completed');
-      return {
-        state: session.payment_status === 'paid' ? 'paid' : 'processing',
-      };
+      return { state: await this.settleCompletedSession(session) };
     }
     if (!session.url) throw new Error('Stripe checkout URL is unavailable');
     return { url: session.url };
@@ -200,12 +198,12 @@ export class StripeCheckoutService {
     }
     const current = await this.stripe.checkout.sessions.retrieve(
       checkout.sessionID,
+      { expand: ['payment_intent'] },
     );
     if (current.livemode)
       throw new Error('Live Stripe sessions are not accepted');
     if (current.status === 'complete') {
-      await this.processSession(current, 'checkout.session.completed');
-      return current.payment_status === 'paid' ? 'paid' : 'processing';
+      return this.settleCompletedSession(current);
     }
     let session = current;
     if (session.status !== 'expired') {
@@ -219,12 +217,12 @@ export class StripeCheckoutService {
         }
         session = await this.stripe.checkout.sessions.retrieve(
           checkout.sessionID,
+          { expand: ['payment_intent'] },
         );
         if (session.livemode)
           throw new Error('Live Stripe sessions are not accepted');
         if (session.status === 'complete') {
-          await this.processSession(session, 'checkout.session.completed');
-          return session.payment_status === 'paid' ? 'paid' : 'processing';
+          return this.settleCompletedSession(session);
         }
         if (session.status !== 'expired') throw error;
       }
@@ -243,6 +241,34 @@ export class StripeCheckoutService {
     ) {
       await this.processSession(event.data.object, event.type);
     }
+  }
+
+  private isFailedPayment(session: Stripe.Checkout.Session): boolean {
+    return (
+      session.payment_status === 'unpaid' &&
+      !!session.payment_intent &&
+      typeof session.payment_intent !== 'string' &&
+      ['requires_payment_method', 'canceled'].includes(
+        session.payment_intent.status,
+      )
+    );
+  }
+
+  private async settleCompletedSession(
+    session: Stripe.Checkout.Session,
+  ): Promise<'paid' | 'cancelled' | 'processing'> {
+    const failed = this.isFailedPayment(session);
+    await this.processSession(
+      session,
+      failed
+        ? 'checkout.session.async_payment_failed'
+        : 'checkout.session.completed',
+    );
+    return failed
+      ? 'cancelled'
+      : session.payment_status === 'paid'
+        ? 'paid'
+        : 'processing';
   }
 
   private async processSession(
@@ -335,12 +361,7 @@ export class StripeCheckoutService {
             await this.processSession(session, 'checkout.session.completed');
           } else if (
             session.status === 'complete' &&
-            session.payment_status === 'unpaid' &&
-            session.payment_intent &&
-            typeof session.payment_intent !== 'string' &&
-            ['requires_payment_method', 'canceled'].includes(
-              session.payment_intent.status,
-            )
+            this.isFailedPayment(session)
           ) {
             await this.processSession(
               session,
