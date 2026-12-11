@@ -225,8 +225,7 @@ can make an older return token invalid, in which case use manual cancellation.
 Hiding a product expires its open unpaid checkout sessions before the product
 is hidden. A checkout being created or a payment processing blocks hiding; retry
 after it resolves. Stripe failures also block hiding. Some sessions may already
-have expired if a later session prevents the update. See the
-[payment integrity audit](STRIPE-PAYMENT-INTEGRITY-AUDIT.md) for scope and limits.
+have expired if a later session prevents the update, leaving the product visible.
 
 Orders belonging to Stripe checkouts cannot be changed or deleted through the
 legacy order endpoints. When Stripe checkout is enabled, creating an order
