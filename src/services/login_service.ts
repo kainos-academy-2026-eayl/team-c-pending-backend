@@ -83,10 +83,12 @@ export class LoginService {
       },
     });
 
+    const now = new Date();
     if (passwordAttempts) {
       if (
-        passwordAttempts.lastAttempt &&
-        Date.now() - passwordAttempts.lastAttempt.getTime() > 60 * 60 * 1000
+        !passwordAttempts.firstAttempt ||
+        now.getTime() - passwordAttempts.firstAttempt.getTime() >=
+          60 * 60 * 1000
       ) {
         await prisma.passwordAttempts.update({
           where: {
@@ -95,7 +97,7 @@ export class LoginService {
               email: email,
             },
           },
-          data: { attempts: 0 },
+          data: { attempts: 0, firstAttempt: now },
         });
       } else if (passwordAttempts.attempts >= 10) {
         return {
@@ -115,13 +117,12 @@ export class LoginService {
       },
       update: {
         attempts: { increment: 1 },
-        lastAttempt: new Date(),
       },
       create: {
         ip: ip,
         email,
         attempts: 1,
-        lastAttempt: new Date(),
+        firstAttempt: now,
       },
     });
 

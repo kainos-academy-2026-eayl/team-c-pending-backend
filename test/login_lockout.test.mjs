@@ -34,7 +34,6 @@ test('locks out a login after ten failed attempts, even with the correct passwor
         ? {
             ...attempts,
             attempts: attempts.attempts + update.attempts.increment,
-            lastAttempt: update.lastAttempt,
           }
         : { ...create };
       return attempts;

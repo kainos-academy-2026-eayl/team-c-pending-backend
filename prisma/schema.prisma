@@ -24,7 +24,7 @@ model PasswordAttempts {
   ip                 String
   email              String
   attempts           Int       @default(0)
-  lastAttempt        DateTime?
+  firstAttempt       DateTime?
   customer           Customer? @relation(fields: [customerCustomerID], references: [customerID])
   customerCustomerID Int?
 

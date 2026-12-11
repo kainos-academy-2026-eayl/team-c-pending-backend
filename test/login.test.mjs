@@ -186,7 +186,7 @@ test('resets an expired lockout before recording a new failed attempt', async ()
     ip,
     email,
     attempts: 10,
-    lastAttempt: new Date(Date.now() - 61 * 60 * 1000),
+    firstAttempt: new Date(Date.now() - 61 * 60 * 1000),
   });
   const service = new LoginService(customerRepository, 'secret');
 
@@ -196,7 +196,7 @@ test('resets an expired lockout before recording a new failed attempt', async ()
   });
   expect(prisma.passwordAttempts.update).toHaveBeenCalledWith({
     where: { ip_email: { ip, email } },
-    data: { attempts: 0 },
+    data: { attempts: 0, firstAttempt: expect.any(Date) },
   });
   expect(prisma.passwordAttempts.upsert).toHaveBeenCalledWith(
     expect.objectContaining({
@@ -207,6 +207,79 @@ test('resets an expired lockout before recording a new failed attempt', async ()
   expect(
     prisma.passwordAttempts.update.mock.invocationCallOrder[0],
   ).toBeLessThan(prisma.passwordAttempts.upsert.mock.invocationCallOrder[0]);
+});
+
+test('expires each lockout one hour after the first failed attempt', async () => {
+  vi.useFakeTimers();
+  try {
+    const start = new Date('2026-01-01T00:00:00Z').getTime();
+    vi.setSystemTime(start);
+    const email = 'user@example.com';
+    const customerRepository = {
+      findByEmail: vi
+        .fn()
+        .mockResolvedValue({ customerID: 1, password: 'stored-hash' }),
+    };
+    let attempts = null;
+    prisma.passwordAttempts.findUnique.mockImplementation(async () => attempts);
+    prisma.passwordAttempts.update.mockImplementation(async ({ data }) => {
+      attempts = { ...attempts, ...data };
+      return attempts;
+    });
+    prisma.passwordAttempts.upsert.mockImplementation(
+      async ({ create, update }) => {
+        attempts = attempts
+          ? {
+              ...attempts,
+              attempts: attempts.attempts + update.attempts.increment,
+            }
+          : { ...create };
+        return attempts;
+      },
+    );
+    prisma.passwordAttempts.deleteMany.mockImplementation(async () => {
+      attempts = null;
+    });
+    compare.mockImplementation(async (password) => password === 'correct');
+    jwt.sign.mockReturnValue('signed-token');
+    const service = new LoginService(customerRepository, 'secret');
+
+    await service.login(email, 'wrong', ip);
+    vi.setSystemTime(start + 59 * 60 * 1000);
+    for (let i = 0; i < 9; i++) {
+      await service.login(email, 'wrong', ip);
+    }
+    expect(attempts.firstAttempt.getTime()).toBe(start);
+    await expect(service.login(email, 'correct', ip)).resolves.toMatchObject({
+      success: false,
+      message: expect.stringContaining('locked'),
+    });
+
+    vi.setSystemTime(start + 60 * 60 * 1000);
+    await expect(service.login(email, 'wrong', ip)).resolves.toEqual({
+      success: false,
+      message: 'Incorrect username or password',
+    });
+    expect(attempts.attempts).toBe(1);
+    expect(attempts.firstAttempt.getTime()).toBe(start + 60 * 60 * 1000);
+
+    vi.setSystemTime(start + 119 * 60 * 1000);
+    for (let i = 0; i < 9; i++) {
+      await service.login(email, 'wrong', ip);
+    }
+    await expect(service.login(email, 'correct', ip)).resolves.toMatchObject({
+      success: false,
+      message: expect.stringContaining('locked'),
+    });
+    vi.setSystemTime(start + 120 * 60 * 1000);
+    await expect(service.login(email, 'correct', ip)).resolves.toEqual({
+      success: true,
+      token: 'signed-token',
+    });
+    expect(attempts).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 test('login signs a token after the password matches', async () => {
