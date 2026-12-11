@@ -4,11 +4,24 @@ import { beforeEach, expect, test, vi } from 'vitest';
 
 vi.mock('bcryptjs', () => ({ compare: vi.fn() }));
 vi.mock('jsonwebtoken', () => ({ default: { sign: vi.fn() } }));
+vi.mock('../src/prismaClient.ts', () => ({
+  default: {
+    passwordAttempts: {
+      findUnique: vi.fn(),
+      update: vi.fn(),
+      upsert: vi.fn(),
+      deleteMany: vi.fn(),
+    },
+  },
+}));
 
 import { compare } from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import loginRouter from '../src/controllers/login_controller.ts';
+import prisma from '../src/prismaClient.ts';
 import { LoginService } from '../src/services/login_service.ts';
+
+const ip = '192.0.2.1';
 
 async function withLoginServer(loginService, run) {
   const app = express();
@@ -28,7 +41,8 @@ async function withLoginServer(loginService, run) {
 }
 
 beforeEach(() => {
-  vi.clearAllMocks();
+  vi.resetAllMocks();
+  prisma.passwordAttempts.findUnique.mockResolvedValue(null);
 });
 
 test('login rejects invalid request bodies', async () => {
@@ -49,8 +63,28 @@ test('login rejects invalid request bodies', async () => {
   });
 });
 
+test('login rejects requests without an original IP', async () => {
+  const loginService = { login: vi.fn() };
+
+  await withLoginServer(loginService, async (url) => {
+    const response = await fetch(`${url}/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'user@example.com', password: 'password' }),
+    });
+
+    expect(response.status).toBe(400);
+    expect(loginService.login).not.toHaveBeenCalled();
+  });
+});
+
 test('login rejects invalid credentials', async () => {
-  const loginService = { login: vi.fn().mockResolvedValue(null) };
+  const loginService = {
+    login: vi.fn().mockResolvedValue({
+      success: false,
+      message: 'Incorrect username or password',
+    }),
+  };
 
   await withLoginServer(loginService, async (url) => {
     const response = await fetch(`${url}/login`, {
@@ -59,22 +93,26 @@ test('login rejects invalid credentials', async () => {
       body: JSON.stringify({
         email: 'user@example.com',
         password: 'wrong-password',
+        originalIp: ip,
       }),
     });
 
     expect(response.status).toBe(401);
     expect(await response.json()).toEqual({
-      error: 'Invalid email or password',
+      error: 'Incorrect username or password',
     });
     expect(loginService.login).toHaveBeenCalledExactlyOnceWith(
       'user@example.com',
       'wrong-password',
+      ip,
     );
   });
 });
 
 test('login returns a bearer token when credentials are valid', async () => {
-  const loginService = { login: vi.fn().mockResolvedValue('signed-token') };
+  const loginService = {
+    login: vi.fn().mockResolvedValue({ success: true, token: 'signed-token' }),
+  };
 
   await withLoginServer(loginService, async (url) => {
     const response = await fetch(`${url}/login`, {
@@ -83,32 +121,45 @@ test('login returns a bearer token when credentials are valid', async () => {
       body: JSON.stringify({
         email: 'user@example.com',
         password: 'correct-password',
+        originalIp: ip,
       }),
     });
 
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({
-      accessToken: 'signed-token',
-      tokenType: 'Bearer',
-      expiresIn: 3600,
+      success: true,
+      token: 'signed-token',
     });
   });
 });
 
-test('login returns null when the customer does not exist', async () => {
+test('login rejects and records attempts when the customer does not exist', async () => {
   const customerRepository = { findByEmail: vi.fn().mockResolvedValue(null) };
   const service = new LoginService(customerRepository, 'secret');
 
   await expect(
-    service.login('user@example.com', 'password'),
-  ).resolves.toBeNull();
+    service.login('user@example.com', 'password', ip),
+  ).resolves.toEqual({
+    success: false,
+    message: 'Incorrect username or password',
+  });
   expect(customerRepository.findByEmail).toHaveBeenCalledWith(
     'user@example.com',
   );
   expect(compare).not.toHaveBeenCalled();
+  expect(prisma.passwordAttempts.upsert).toHaveBeenCalledWith(
+    expect.objectContaining({
+      where: { ip_email: { ip, email: 'user@example.com' } },
+      create: expect.objectContaining({
+        ip,
+        email: 'user@example.com',
+        attempts: 1,
+      }),
+    }),
+  );
 });
 
-test('login returns null when the password does not match', async () => {
+test('login rejects and records attempts when the password does not match', async () => {
   const customerRepository = {
     findByEmail: vi
       .fn()
@@ -117,9 +168,118 @@ test('login returns null when the password does not match', async () => {
   compare.mockResolvedValue(false);
   const service = new LoginService(customerRepository, 'secret');
 
-  await expect(service.login('user@example.com', 'wrong')).resolves.toBeNull();
+  await expect(service.login('user@example.com', 'wrong', ip)).resolves.toEqual(
+    {
+      success: false,
+      message: 'Incorrect username or password',
+    },
+  );
   expect(compare).toHaveBeenCalledWith('wrong', 'stored-hash');
+  expect(prisma.passwordAttempts.upsert).toHaveBeenCalledOnce();
   expect(jwt.sign).not.toHaveBeenCalled();
+});
+
+test('resets an expired lockout before recording a new failed attempt', async () => {
+  const email = 'user@example.com';
+  const customerRepository = { findByEmail: vi.fn().mockResolvedValue(null) };
+  prisma.passwordAttempts.findUnique.mockResolvedValue({
+    ip,
+    email,
+    attempts: 10,
+    firstAttempt: new Date(Date.now() - 61 * 60 * 1000),
+  });
+  const service = new LoginService(customerRepository, 'secret');
+
+  await expect(service.login(email, 'wrong', ip)).resolves.toEqual({
+    success: false,
+    message: 'Incorrect username or password',
+  });
+  expect(prisma.passwordAttempts.update).toHaveBeenCalledWith({
+    where: { ip_email: { ip, email } },
+    data: { attempts: 0, firstAttempt: expect.any(Date) },
+  });
+  expect(prisma.passwordAttempts.upsert).toHaveBeenCalledWith(
+    expect.objectContaining({
+      where: { ip_email: { ip, email } },
+      update: expect.objectContaining({ attempts: { increment: 1 } }),
+    }),
+  );
+  expect(
+    prisma.passwordAttempts.update.mock.invocationCallOrder[0],
+  ).toBeLessThan(prisma.passwordAttempts.upsert.mock.invocationCallOrder[0]);
+});
+
+test('expires each lockout one hour after the first failed attempt', async () => {
+  vi.useFakeTimers();
+  try {
+    const start = new Date('2026-01-01T00:00:00Z').getTime();
+    vi.setSystemTime(start);
+    const email = 'user@example.com';
+    const customerRepository = {
+      findByEmail: vi
+        .fn()
+        .mockResolvedValue({ customerID: 1, password: 'stored-hash' }),
+    };
+    let attempts = null;
+    prisma.passwordAttempts.findUnique.mockImplementation(async () => attempts);
+    prisma.passwordAttempts.update.mockImplementation(async ({ data }) => {
+      attempts = { ...attempts, ...data };
+      return attempts;
+    });
+    prisma.passwordAttempts.upsert.mockImplementation(
+      async ({ create, update }) => {
+        attempts = attempts
+          ? {
+              ...attempts,
+              attempts: attempts.attempts + update.attempts.increment,
+            }
+          : { ...create };
+        return attempts;
+      },
+    );
+    prisma.passwordAttempts.deleteMany.mockImplementation(async () => {
+      attempts = null;
+    });
+    compare.mockImplementation(async (password) => password === 'correct');
+    jwt.sign.mockReturnValue('signed-token');
+    const service = new LoginService(customerRepository, 'secret');
+
+    await service.login(email, 'wrong', ip);
+    vi.setSystemTime(start + 59 * 60 * 1000);
+    for (let i = 0; i < 9; i++) {
+      await service.login(email, 'wrong', ip);
+    }
+    expect(attempts.firstAttempt.getTime()).toBe(start);
+    await expect(service.login(email, 'correct', ip)).resolves.toMatchObject({
+      success: false,
+      message: expect.stringContaining('locked'),
+    });
+
+    vi.setSystemTime(start + 60 * 60 * 1000);
+    await expect(service.login(email, 'wrong', ip)).resolves.toEqual({
+      success: false,
+      message: 'Incorrect username or password',
+    });
+    expect(attempts.attempts).toBe(1);
+    expect(attempts.firstAttempt.getTime()).toBe(start + 60 * 60 * 1000);
+
+    vi.setSystemTime(start + 119 * 60 * 1000);
+    for (let i = 0; i < 9; i++) {
+      await service.login(email, 'wrong', ip);
+    }
+    await expect(service.login(email, 'correct', ip)).resolves.toMatchObject({
+      success: false,
+      message: expect.stringContaining('locked'),
+    });
+    vi.setSystemTime(start + 120 * 60 * 1000);
+    await expect(service.login(email, 'correct', ip)).resolves.toEqual({
+      success: true,
+      token: 'signed-token',
+    });
+    expect(attempts).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 test('login signs a token after the password matches', async () => {
@@ -132,9 +292,15 @@ test('login signs a token after the password matches', async () => {
   jwt.sign.mockReturnValue('signed-token');
   const service = new LoginService(customerRepository, 'secret');
 
-  await expect(service.login('user@example.com', 'correct')).resolves.toBe(
-    'signed-token',
-  );
+  await expect(
+    service.login('user@example.com', 'correct', ip),
+  ).resolves.toEqual({
+    success: true,
+    token: 'signed-token',
+  });
+  expect(prisma.passwordAttempts.deleteMany).toHaveBeenCalledWith({
+    where: { ip, email: 'user@example.com' },
+  });
   expect(jwt.sign).toHaveBeenCalledWith({}, 'secret', {
     algorithm: 'HS256',
     subject: '42',

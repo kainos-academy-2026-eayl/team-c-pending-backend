@@ -233,8 +233,13 @@ transaction. Only run this against a development database.
 
 ## Current customer name
 
-After signing in with `POST /login`, send the returned `accessToken` to
-`GET /me` in the `Authorization` header:
+After signing in with `POST /login`, a successful response has this shape:
+
+```json
+{ "success": true, "token": "YOUR_TOKEN" }
+```
+
+Send the returned `token` to `GET /me` in the `Authorization` header:
 
 ```sh
 curl http://localhost:3000/me \
