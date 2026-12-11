@@ -31,7 +31,7 @@ loginRouter.post('/login', async (req: Request, res: Response) => {
   const loginSchema = z.object({
     email: z.email(),
     password: z.string().min(1),
-    originalIp: z.string().min(1) // it actually is safe to trust this IP because it comes from the frontend container which has accurate knowledge of the client's IP
+    originalIp: z.string().min(1), // it actually is safe to trust this IP because it comes from the frontend container which has accurate knowledge of the client's IP
   });
   const result = loginSchema.safeParse(req.body);
   // if the result has any errors pass back a 400
@@ -47,12 +47,12 @@ loginRouter.post('/login', async (req: Request, res: Response) => {
   const loginResult = await loginService.login(
     result.data.email,
     result.data.password,
-    result.data.originalIp
+    result.data.originalIp,
   );
 
   if (!loginResult.success) {
     res.status(401).json({
-      error: loginResult.message
+      error: loginResult.message,
     });
     return;
   }

@@ -28,12 +28,18 @@ test('locks out a login after ten failed attempts, even with the correct passwor
   };
   let attempts = null;
   prisma.passwordAttempts.findUnique.mockImplementation(async () => attempts);
-  prisma.passwordAttempts.upsert.mockImplementation(async ({ create, update }) => {
-    attempts = attempts
-      ? { ...attempts, attempts: attempts.attempts + update.attempts.increment, lastAttempt: update.lastAttempt }
-      : { ...create };
-    return attempts;
-  });
+  prisma.passwordAttempts.upsert.mockImplementation(
+    async ({ create, update }) => {
+      attempts = attempts
+        ? {
+            ...attempts,
+            attempts: attempts.attempts + update.attempts.increment,
+            lastAttempt: update.lastAttempt,
+          }
+        : { ...create };
+      return attempts;
+    },
+  );
 
   const app = express();
   app.use(express.json());
@@ -44,22 +50,26 @@ test('locks out a login after ten failed attempts, even with the correct passwor
   try {
     await once(server, 'listening');
     const url = `http://127.0.0.1:${server.address().port}/login`;
-    const login = (password) => fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email, password, originalIp }),
-    });
+    const login = (password) =>
+      fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email, password, originalIp }),
+      });
 
     for (let i = 0; i < 10; i++) {
       const response = await login('wrong-password');
       expect(response.status).toBe(401);
-      expect(await response.json()).toEqual({ error: 'Incorrect username or password' });
+      expect(await response.json()).toEqual({
+        error: 'Incorrect username or password',
+      });
     }
 
     const lockedResponse = await login('correct-password');
     expect(lockedResponse.status).toBe(401);
     expect(await lockedResponse.json()).toEqual({
-      error: 'Your account has been locked because of multiple failed login attempts. Please contact support.',
+      error:
+        'Your account has been locked because of multiple failed login attempts. Please contact support.',
     });
     expect(prisma.passwordAttempts.deleteMany).not.toHaveBeenCalled();
   } finally {

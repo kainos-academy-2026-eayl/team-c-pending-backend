@@ -1,14 +1,14 @@
 import { compare } from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import type { CustomerRepository } from '../prisma_repo/customer_repository';
-import type BasketService from './basket_service';
 import prisma from '../prismaClient';
+import type BasketService from './basket_service';
 
 export class LoginService {
   constructor(
     private customerRepository: CustomerRepository,
     private jwtSecret: string,
-  ) { }
+  ) {}
 
   async getCustomerDetailsFromToken(
     token: string,
@@ -65,63 +65,78 @@ export class LoginService {
     };
   }
 
-  async login(email: string, password: string, ip: string): Promise<{ success: true, token: string; } | { success: false, message: string; }> {
-
+  async login(
+    email: string,
+    password: string,
+    ip: string,
+  ): Promise<
+    { success: true; token: string } | { success: false; message: string }
+  > {
     const customer = await this.customerRepository.findByEmail(email);
 
     const passwordAttempts = await prisma.passwordAttempts.findUnique({
       where: {
         ip_email: {
           ip: ip,
-          email: email
-        }
-      }
+          email: email,
+        },
+      },
     });
 
     if (passwordAttempts) {
-      if (passwordAttempts.lastAttempt && (new Date().getTime() - passwordAttempts.lastAttempt.getTime()) > 60 * 60 * 1000) {
+      if (
+        passwordAttempts.lastAttempt &&
+        new Date().getTime() - passwordAttempts.lastAttempt.getTime() >
+          60 * 60 * 1000
+      ) {
         await prisma.passwordAttempts.update({
           where: {
             ip_email: {
               ip: ip,
-              email: email
-            }
+              email: email,
+            },
           },
-          data: { attempts: 0 }
+          data: { attempts: 0 },
         });
       } else if (passwordAttempts.attempts >= 10) {
-        return { success: false, message: "Your account has been locked because of multiple failed login attempts. Please contact support." };
+        return {
+          success: false,
+          message:
+            'Your account has been locked because of multiple failed login attempts. Please contact support.',
+        };
       }
     }
 
-    const passwordMatches = customer ? await compare(password, customer.password) : false;
+    const passwordMatches = customer
+      ? await compare(password, customer.password)
+      : false;
 
     if (!passwordMatches) {
       await prisma.passwordAttempts.upsert({
         where: {
           ip_email: {
             ip: ip,
-            email
-          }
+            email,
+          },
         },
         update: {
           attempts: { increment: 1 },
-          lastAttempt: new Date()
+          lastAttempt: new Date(),
         },
         create: {
           ip: ip,
           email,
           attempts: 1,
-          lastAttempt: new Date()
-        }
+          lastAttempt: new Date(),
+        },
       });
-      return { success: false, message: "Incorrect username or password" };
+      return { success: false, message: 'Incorrect username or password' };
     } else {
       await prisma.passwordAttempts.deleteMany({
         where: {
           ip,
           email,
-        }
+        },
       });
     }
 

@@ -139,7 +139,10 @@ test('login rejects and records attempts when the customer does not exist', asyn
 
   await expect(
     service.login('user@example.com', 'password', ip),
-  ).resolves.toEqual({ success: false, message: 'Incorrect username or password' });
+  ).resolves.toEqual({
+    success: false,
+    message: 'Incorrect username or password',
+  });
   expect(customerRepository.findByEmail).toHaveBeenCalledWith(
     'user@example.com',
   );
@@ -147,7 +150,11 @@ test('login rejects and records attempts when the customer does not exist', asyn
   expect(prisma.passwordAttempts.upsert).toHaveBeenCalledWith(
     expect.objectContaining({
       where: { ip_email: { ip, email: 'user@example.com' } },
-      create: expect.objectContaining({ ip, email: 'user@example.com', attempts: 1 }),
+      create: expect.objectContaining({
+        ip,
+        email: 'user@example.com',
+        attempts: 1,
+      }),
     }),
   );
 });
@@ -161,10 +168,12 @@ test('login rejects and records attempts when the password does not match', asyn
   compare.mockResolvedValue(false);
   const service = new LoginService(customerRepository, 'secret');
 
-  await expect(service.login('user@example.com', 'wrong', ip)).resolves.toEqual({
-    success: false,
-    message: 'Incorrect username or password',
-  });
+  await expect(service.login('user@example.com', 'wrong', ip)).resolves.toEqual(
+    {
+      success: false,
+      message: 'Incorrect username or password',
+    },
+  );
   expect(compare).toHaveBeenCalledWith('wrong', 'stored-hash');
   expect(prisma.passwordAttempts.upsert).toHaveBeenCalledOnce();
   expect(jwt.sign).not.toHaveBeenCalled();
@@ -195,9 +204,9 @@ test('resets an expired lockout before recording a new failed attempt', async ()
       update: expect.objectContaining({ attempts: { increment: 1 } }),
     }),
   );
-  expect(prisma.passwordAttempts.update.mock.invocationCallOrder[0]).toBeLessThan(
-    prisma.passwordAttempts.upsert.mock.invocationCallOrder[0],
-  );
+  expect(
+    prisma.passwordAttempts.update.mock.invocationCallOrder[0],
+  ).toBeLessThan(prisma.passwordAttempts.upsert.mock.invocationCallOrder[0]);
 });
 
 test('login signs a token after the password matches', async () => {
@@ -210,7 +219,9 @@ test('login signs a token after the password matches', async () => {
   jwt.sign.mockReturnValue('signed-token');
   const service = new LoginService(customerRepository, 'secret');
 
-  await expect(service.login('user@example.com', 'correct', ip)).resolves.toEqual({
+  await expect(
+    service.login('user@example.com', 'correct', ip),
+  ).resolves.toEqual({
     success: true,
     token: 'signed-token',
   });
