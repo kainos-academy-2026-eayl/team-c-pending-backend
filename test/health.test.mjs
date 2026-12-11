@@ -6,6 +6,65 @@ import { expect, test, vi } from 'vitest';
 import { createApp } from '../src/app.ts';
 import 'dotenv/config';
 
+// Check no policy, a five-minute trial, a one-year policy and clearing a saved policy.
+// These HTTP tests check the header, not real HTTPS or browser enforcement.
+test.each([undefined, '300', '31536000', '0'])(
+  'HSTS configuration %s covers health, errors and missing routes',
+  async (maxAge) => {
+    vi.stubEnv('HSTS_MAX_AGE', maxAge);
+    // Port zero lets the operating system choose a free port without disturbing other services.
+    const server = createApp().listen(0, '127.0.0.1');
+
+    try {
+      await once(server, 'listening');
+      const base = `http://127.0.0.1:${server.address().port}`;
+      // Health checks and error responses must keep both their normal status and the HSTS header.
+      for (const [path, status, options] of [
+        ['/health', 200, {}],
+        ['/hsts-missing', 404, {}],
+        [
+          '/register',
+          400,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: '{}',
+          },
+        ],
+      ]) {
+        const response = await fetch(`${base}${path}`, options);
+        expect(response.status).toBe(status);
+        expect(response.headers.get('strict-transport-security')).toBe(
+          maxAge === undefined ? null : `max-age=${maxAge}`,
+        );
+        // Finish reading each response so its connection can be reused or closed cleanly.
+        await response.text();
+      }
+    } finally {
+      // Always restore configuration and stop this test's server, even if an assertion fails.
+      vi.unstubAllEnvs();
+      await new Promise((resolve, reject) => {
+        server.close((error) => (error ? reject(error) : resolve()));
+      });
+    }
+  },
+);
+
+// Reject empty, negative, fractional, malformed and too-large durations at startup.
+test.each(['', '-1', '1.5', '300junk', 'Infinity', '9007199254740992'])(
+  'rejects invalid HSTS_MAX_AGE %s at startup',
+  (value) => {
+    vi.stubEnv('HSTS_MAX_AGE', value);
+    try {
+      expect(createApp).toThrow(
+        'HSTS_MAX_AGE must be a non-negative safe integer in seconds',
+      );
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  },
+);
+
 test('createApp falls back when JWT_SECRET is unset', () => {
   vi.stubEnv('JWT_SECRET', undefined);
 

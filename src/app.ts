@@ -39,6 +39,29 @@ function isLocalHost(hostname: string): boolean {
 
 export function createApp(): Express {
   const app = express();
+  // Leave HSTS off until HTTPS is verified. The value is seconds of HTTPS-only browser access
+  const hstsMaxAge = process.env.HSTS_MAX_AGE;
+  if (hstsMaxAge !== undefined) {
+    // Reject invalid durations, zero tells browsers to clear a saved policy
+    if (
+      !/^\d+$/.test(hstsMaxAge) ||
+      !Number.isSafeInteger(Number(hstsMaxAge))
+    ) {
+      throw new Error(
+        'HSTS_MAX_AGE must be a non-negative safe integer in seconds',
+      );
+    }
+    // Cover every route, including health checks and errors, before they can send a response
+    // HTTPS may end at a proxy, so Express does not need to see a secure connection itself
+    app.use((_req, res, next) => {
+      // Browsers only accept this over HTTPS, unverified subdomains are deliberately excluded
+      res.setHeader(
+        'Strict-Transport-Security',
+        `max-age=${Number(hstsMaxAge)}`,
+      );
+      next();
+    });
+  }
 
   app.use(correlationIdMiddleware);
   app.use((_req, res, next) => {
