@@ -8,7 +8,7 @@ export class LoginService {
   constructor(
     private customerRepository: CustomerRepository,
     private jwtSecret: string,
-  ) {}
+  ) { }
 
   async getCustomerDetailsFromToken(
     token: string,
@@ -70,7 +70,7 @@ export class LoginService {
     password: string,
     ip: string,
   ): Promise<
-    { success: true; token: string } | { success: false; message: string }
+    { success: true; token: string; } | { success: false; message: string; }
   > {
     const customer = await this.customerRepository.findByEmail(email);
 
@@ -87,7 +87,7 @@ export class LoginService {
       if (
         passwordAttempts.lastAttempt &&
         new Date().getTime() - passwordAttempts.lastAttempt.getTime() >
-          60 * 60 * 1000
+        60 * 60 * 1000
       ) {
         await prisma.passwordAttempts.update({
           where: {
@@ -107,29 +107,30 @@ export class LoginService {
       }
     }
 
+    await prisma.passwordAttempts.upsert({
+      where: {
+        ip_email: {
+          ip: ip,
+          email,
+        },
+      },
+      update: {
+        attempts: { increment: 1 },
+        lastAttempt: new Date(),
+      },
+      create: {
+        ip: ip,
+        email,
+        attempts: 1,
+        lastAttempt: new Date(),
+      },
+    });
+
     const passwordMatches = customer
       ? await compare(password, customer.password)
       : false;
 
     if (!passwordMatches) {
-      await prisma.passwordAttempts.upsert({
-        where: {
-          ip_email: {
-            ip: ip,
-            email,
-          },
-        },
-        update: {
-          attempts: { increment: 1 },
-          lastAttempt: new Date(),
-        },
-        create: {
-          ip: ip,
-          email,
-          attempts: 1,
-          lastAttempt: new Date(),
-        },
-      });
       return { success: false, message: 'Incorrect username or password' };
     } else {
       await prisma.passwordAttempts.deleteMany({
