@@ -71,6 +71,7 @@ test.each([
 ])('Stripe checkout refuses a %s', (_name, overrides) => {
   const env = {
     STRIPE_CHECKOUT_ENABLED: 'true',
+    STRIPE_CHECKOUT_MODE: 'local',
     STRIPE_SECRET_KEY: 'sk_test_local',
     STRIPE_WEBHOOK_SECRET: 'whsec_local',
     STRIPE_FRONTEND_ORIGIN: 'http://localhost:3001',
@@ -87,9 +88,10 @@ test.each([
   }
 });
 
-test('Stripe checkout can be enabled only with local test configuration', async () => {
+test('Stripe checkout remains available with local test configuration', async () => {
   const env = {
     STRIPE_CHECKOUT_ENABLED: 'true',
+    STRIPE_CHECKOUT_MODE: 'local',
     STRIPE_SECRET_KEY: 'rk_test_local',
     STRIPE_WEBHOOK_SECRET: 'whsec_local',
     STRIPE_FRONTEND_ORIGIN: 'http://localhost:3001',
@@ -107,6 +109,7 @@ test('Stripe checkout can be enabled only with local test configuration', async 
       const checkout = await fetch(`${base}/stripe/checkout`, {
         method: 'POST',
       });
+
       expect(checkout.status).toBe(401);
       const webhook = await fetch(`${base}/stripe/webhook`, {
         method: 'POST',
@@ -118,6 +121,108 @@ test('Stripe checkout can be enabled only with local test configuration', async 
       await new Promise((resolve, reject) =>
         server.close((error) => (error ? reject(error) : resolve())),
       );
+    }
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
+test.each([
+  ['hosted sandbox', {}, true],
+  ['live key', { STRIPE_SECRET_KEY: 'rk_live_not_allowed' }, false],
+  ['unknown mode', { STRIPE_CHECKOUT_MODE: 'production' }, false],
+  ['implicit local mode', { STRIPE_CHECKOUT_MODE: undefined }, false],
+  ['missing pinned host', { STRIPE_DEV_DATABASE_HOST: undefined }, false],
+  [
+    'wrong pinned host',
+    { STRIPE_DEV_DATABASE_HOST: 'other.postgres.database.azure.com' },
+    false,
+  ],
+  [
+    'HTTP frontend',
+    { STRIPE_FRONTEND_ORIGIN: 'http://shop.example.test' },
+    false,
+  ],
+  [
+    'frontend path',
+    { STRIPE_FRONTEND_ORIGIN: 'https://shop.example.test/path' },
+    false,
+  ],
+  [
+    'frontend credentials',
+    { STRIPE_FRONTEND_ORIGIN: 'https://user:pass@shop.example.test' },
+    false,
+  ],
+  ['invalid frontend URL', { STRIPE_FRONTEND_ORIGIN: 'not-a-url' }, false],
+  ['invalid database URL', { DATABASE_URL: 'not-a-url' }, false],
+  [
+    'wrong database protocol',
+    {
+      DATABASE_URL:
+        'https://test.postgres.database.azure.com/app?sslmode=verify-full',
+    },
+    false,
+  ],
+  [
+    'unverified TLS',
+    {
+      DATABASE_URL:
+        'postgresql://test:test@test.postgres.database.azure.com/app?sslmode=require',
+    },
+    false,
+  ],
+  [
+    'conflicting TLS modes',
+    {
+      DATABASE_URL:
+        'postgresql://test:test@test.postgres.database.azure.com/app?sslmode=verify-full&sslmode=disable',
+    },
+    false,
+  ],
+  [
+    'host override',
+    {
+      DATABASE_URL:
+        'postgresql://test:test@test.postgres.database.azure.com/app?sslmode=verify-full&host=other.test',
+    },
+    false,
+  ],
+  [
+    'address override',
+    {
+      DATABASE_URL:
+        'postgresql://test:test@test.postgres.database.azure.com/app?sslmode=verify-full&hostaddr=127.0.0.1',
+    },
+    false,
+  ],
+  [
+    'local database in dev',
+    {
+      STRIPE_DEV_DATABASE_HOST: 'localhost',
+      DATABASE_URL: 'postgresql://test:test@localhost/app?sslmode=verify-full',
+    },
+    false,
+  ],
+])('Stripe dev configuration: %s', (_name, overrides, accepted) => {
+  const env = {
+    STRIPE_CHECKOUT_ENABLED: 'true',
+    STRIPE_CHECKOUT_MODE: 'dev',
+    STRIPE_SECRET_KEY: 'rk_test_example',
+    STRIPE_WEBHOOK_SECRET: 'whsec_example',
+    STRIPE_FRONTEND_ORIGIN: 'https://shop.example.test',
+    STRIPE_DEV_DATABASE_HOST: 'test.postgres.database.azure.com',
+    DATABASE_URL:
+      'postgresql://test:test@test.postgres.database.azure.com/app?sslmode=verify-full',
+    ...overrides,
+  };
+  try {
+    for (const [key, value] of Object.entries(env)) {
+      vi.stubEnv(key, value);
+    }
+    if (accepted) {
+      expect(createApp().locals.stripeCheckoutService).toBeDefined();
+    } else {
+      expect(() => createApp()).toThrow();
     }
   } finally {
     vi.unstubAllEnvs();

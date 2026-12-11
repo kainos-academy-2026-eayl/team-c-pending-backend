@@ -1,4 +1,5 @@
 import { expect, test, vi } from 'vitest';
+import { Prisma } from '../src/generated/prisma/client.ts';
 import { StripeCheckoutRepository } from '../src/prisma_repo/stripe_checkout_repository.ts';
 
 function setup() {
@@ -14,7 +15,7 @@ function setup() {
       updateMany: vi.fn().mockResolvedValue({ count: 1 }),
     },
     order: { update: vi.fn() },
-    product: { update: vi.fn() },
+    product: { update: vi.fn().mockResolvedValue({ hide: false }) },
     basketEntry: { upsert: vi.fn() },
   };
   const client = {
@@ -47,6 +48,16 @@ test('checkout access is scoped to the customer and session transitions are cond
     where: { id: 'checkout', state: 'creating', sessionID: null },
     data: { sessionID: 'cs_test', state: 'open' },
   });
+  await repository.saveCreationParams('checkout', { mode: 'payment' });
+  expect(client.stripeCheckout.updateMany).toHaveBeenCalledWith({
+    where: {
+      id: 'checkout',
+      state: 'creating',
+      sessionID: null,
+      creationParams: { equals: Prisma.DbNull },
+    },
+    data: { creationParams: { mode: 'payment' } },
+  });
   await repository.markProcessing('checkout', 'cs_test');
   expect(client.stripeCheckout.updateMany).toHaveBeenCalledWith({
     where: { id: 'checkout', sessionID: 'cs_test', state: 'open' },
@@ -58,6 +69,14 @@ test('checkout access is scoped to the customer and session transitions are cond
       where: { state: { in: ['creating', 'open', 'processing'] } },
     }),
   );
+});
+
+test('cancellation restores stock but does not restore hidden products to the basket', async () => {
+  const { transaction, repository } = setup();
+  transaction.product.update.mockResolvedValue({ hide: true });
+  await repository.finish('checkout', 'cs_test', 'cancelled');
+  expect(transaction.product.update).toHaveBeenCalledOnce();
+  expect(transaction.basketEntry.upsert).not.toHaveBeenCalled();
 });
 
 test('cancellation restores reserved stock and merges basket quantities once', async () => {

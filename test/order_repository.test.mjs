@@ -20,6 +20,7 @@ import { OrderRepository } from '../src/prisma_repo/order_repository.ts';
 import prisma from '../src/prismaClient.ts';
 
 const orderInclude = {
+  stripeCheckout: { select: { id: true, state: true } },
   orderItems: {
     include: {
       product: true,
@@ -93,59 +94,69 @@ test('admin order reads select only customer names and sort newest IDs first', a
   });
 });
 
-test.each([true, false])(
-  'checkout preserves products with hide=%s and snapshots current prices in OrderItems',
-  async (hide) => {
-    const order = { orderID: 1, customerID: 42, orderItems: [] };
-    transaction.product.findMany.mockResolvedValue([
-      { productID: 7, price: 4.5, quantity: 2, hide },
-    ]);
-    transaction.order.create.mockResolvedValue(order);
-    const repository = new OrderRepository();
+test('checkout snapshots current prices in OrderItems', async () => {
+  const order = { orderID: 1, customerID: 42, orderItems: [] };
+  transaction.product.findMany.mockResolvedValue([
+    { productID: 7, price: 4.5, quantity: 2, hide: false },
+  ]);
+  transaction.order.create.mockResolvedValue(order);
+  const repository = new OrderRepository();
 
-    await expect(
-      repository.createOrder({
-        customerID: 42,
-        status: 'pending',
-        type: 'delivery',
-      }),
-    ).resolves.toBe(order);
+  await expect(
+    repository.createOrder({
+      customerID: 42,
+      status: 'pending',
+      type: 'delivery',
+    }),
+  ).resolves.toBe(order);
 
-    expect(transaction.product.findMany).toHaveBeenCalledWith({
-      where: { productID: { in: [7] } },
-      select: { productID: true, price: true, quantity: true },
-    });
-    expect(transaction.order.create).toHaveBeenCalledWith({
-      data: {
-        customerID: 42,
-        status: 'pending',
-        type: 'delivery',
-        orderItems: {
-          create: [{ productID: 7, quantity: 2, unitPrice: 4.5 }],
-        },
+  expect(transaction.product.findMany).toHaveBeenCalledWith({
+    where: { productID: { in: [7] } },
+    select: { productID: true, price: true, quantity: true, hide: true },
+  });
+  expect(transaction.order.create).toHaveBeenCalledWith({
+    data: {
+      customerID: 42,
+      status: 'pending',
+      type: 'delivery',
+      orderItems: {
+        create: [{ productID: 7, quantity: 2, unitPrice: 4.5 }],
       },
-      include: orderInclude,
-    });
-    expect(prisma.$transaction).toHaveBeenCalledOnce();
-    expect(prisma.$transaction).toHaveBeenCalledWith(expect.any(Function), {
-      isolationLevel: 'Serializable',
-    });
-    expect(transaction.basketEntry.findMany).toHaveBeenCalledExactlyOnceWith({
-      where: { customerID: 42 },
-      select: { productID: true, quantity: true },
-    });
-    expect(transaction.basketEntry.deleteMany).toHaveBeenCalledExactlyOnceWith({
-      where: { customerID: 42 },
-    });
-    expect(transaction.product.updateMany).toHaveBeenCalledExactlyOnceWith({
-      where: { productID: 7, quantity: { gte: 2 } },
-      data: { quantity: { decrement: 2 } },
-    });
-    expect(transaction.order.create.mock.invocationCallOrder[0]).toBeLessThan(
-      transaction.basketEntry.deleteMany.mock.invocationCallOrder[0],
-    );
-  },
-);
+    },
+    include: orderInclude,
+  });
+  expect(prisma.$transaction).toHaveBeenCalledOnce();
+  expect(prisma.$transaction).toHaveBeenCalledWith(expect.any(Function), {
+    isolationLevel: 'Serializable',
+  });
+  expect(transaction.basketEntry.findMany).toHaveBeenCalledExactlyOnceWith({
+    where: { customerID: 42 },
+    select: { productID: true, quantity: true },
+  });
+  expect(transaction.basketEntry.deleteMany).toHaveBeenCalledExactlyOnceWith({
+    where: { customerID: 42 },
+  });
+  expect(transaction.product.updateMany).toHaveBeenCalledExactlyOnceWith({
+    where: { productID: 7, hide: false, quantity: { gte: 2 } },
+    data: { quantity: { decrement: 2 } },
+  });
+  expect(transaction.order.create.mock.invocationCallOrder[0]).toBeLessThan(
+    transaction.basketEntry.deleteMany.mock.invocationCallOrder[0],
+  );
+});
+
+test('checkout rejects a hidden product even if it is in the basket', async () => {
+  transaction.product.findMany.mockResolvedValue([
+    { productID: 7, price: 4.5, quantity: 2, hide: true },
+  ]);
+  await expect(
+    new OrderRepository().createOrder({ customerID: 42, type: 'delivery' }),
+  ).rejects.toMatchObject({
+    name: 'OrderInsufficientStockError',
+    productIDs: [7],
+  });
+  expect(transaction.order.create).not.toHaveBeenCalled();
+});
 
 test('create order rejects product IDs that do not exist', async () => {
   transaction.product.findMany.mockResolvedValue([]);
@@ -293,13 +304,13 @@ test('allows repeated products whose combined quantity exactly matches stock', a
   expect(transaction.product.updateMany.mock.calls).toEqual([
     [
       {
-        where: { productID: 7, quantity: { gte: 3 } },
+        where: { productID: 7, hide: false, quantity: { gte: 3 } },
         data: { quantity: { decrement: 3 } },
       },
     ],
     [
       {
-        where: { productID: 8, quantity: { gte: 2 } },
+        where: { productID: 8, hide: false, quantity: { gte: 2 } },
         data: { quantity: { decrement: 2 } },
       },
     ],
