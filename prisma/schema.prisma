@@ -45,12 +45,13 @@ model Order {
 }
 
 model StripeCheckout {
-  id        String   @id @default(uuid())
-  orderID   Int      @unique
-  sessionID String?  @unique
-  state     String   @default("creating")
-  createdAt DateTime @default(now())
-  order     Order    @relation(fields: [orderID], references: [orderID])
+  id             String   @id @default(uuid())
+  orderID        Int      @unique
+  sessionID      String?  @unique
+  state          String   @default("creating")
+  createdAt      DateTime @default(now())
+  creationParams Json?
+  order          Order    @relation(fields: [orderID], references: [orderID])
 }
 
 model OrderItem {

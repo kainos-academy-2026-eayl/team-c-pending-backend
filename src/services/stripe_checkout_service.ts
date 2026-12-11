@@ -1,5 +1,6 @@
 import { createHmac, randomUUID } from 'node:crypto';
 import Stripe from 'stripe';
+import type { Prisma } from '../generated/prisma/client';
 import logger from '../lib/logger';
 import type { OrderRepository } from '../prisma_repo/order_repository';
 import type { StripeCheckoutRepository } from '../prisma_repo/stripe_checkout_repository';
@@ -31,22 +32,21 @@ export class StripeCheckoutService {
       { customerID, type: 'delivery' },
       id,
     );
-    let session: Stripe.Checkout.Session;
+    let params: Stripe.Checkout.SessionCreateParams;
     try {
-      session = await this.createStripeSession(id, order);
+      params = this.sessionCreationParams(id, order);
     } catch (error) {
-      if (!this.isUncertainStripeFailure(error)) {
-        await this.checkouts.finish(id, null, 'cancelled');
-      } else {
-        logger.warn(
-          'Stripe checkout result is uncertain; keeping stock reserved',
-          {
-            checkoutID: id,
-          },
-        );
-      }
+      await this.checkouts.finish(id, null, 'cancelled');
       throw error;
     }
+    const saved = await this.checkouts.saveCreationParams(
+      id,
+      params as unknown as Prisma.InputJsonValue,
+    );
+    if (saved.count !== 1) {
+      throw new Error('Checkout reservation is no longer available');
+    }
+    const session = await this.createStripeSession(id, params);
 
     const url = session.url;
     if (!url || session.livemode) {
@@ -63,13 +63,13 @@ export class StripeCheckoutService {
     return { url, checkoutID: id };
   }
 
-  private createStripeSession(
+  private sessionCreationParams(
     id: string,
     order: Pick<
       Awaited<ReturnType<OrderRepository['createOrder']>>,
       'date' | 'orderItems'
     >,
-  ): Promise<Stripe.Checkout.Session> {
+  ): Stripe.Checkout.SessionCreateParams {
     const lineItems = order.orderItems.map((item) => {
       const unitAmount = Math.round(item.unitPrice * 100);
       if (
@@ -88,33 +88,50 @@ export class StripeCheckoutService {
         quantity: item.quantity,
       };
     });
-    return this.stripe.checkout.sessions.create(
-      {
-        mode: 'payment',
-        line_items: lineItems,
-        adaptive_pricing: { enabled: false },
-        custom_text: {
-          submit: {
-            message:
-              'Demo checkout - test cards only. No real payments are taken. Use 4242 4242 4242 4242 with a future expiry and any three-digit CVC. Never enter real card details.',
-          },
+    return {
+      mode: 'payment',
+      line_items: lineItems,
+      adaptive_pricing: { enabled: false },
+      custom_text: {
+        submit: {
+          message:
+            'Demo checkout - test cards only. No real payments are taken. Use 4242 4242 4242 4242 with a future expiry and any three-digit CVC. Never enter real card details.',
         },
-        metadata: { checkoutID: id },
-        integration_identifier: integrationIdentifier(id),
-        success_url: `${this.frontendOrigin}/confirmation?checkout=${id}`,
-        cancel_url: `${this.frontendOrigin}/checkout/cancel?checkout=${id}&token=${this.cancellationToken(id)}`,
-        expires_at: Math.floor(order.date.getTime() / 1000) + 35 * 60,
       },
-      { idempotencyKey: `checkout-${id}` },
-    );
+      metadata: { checkoutID: id },
+      integration_identifier: integrationIdentifier(id),
+      success_url: `${this.frontendOrigin}/confirmation?checkout=${id}`,
+      cancel_url: `${this.frontendOrigin}/checkout/cancel?checkout=${id}&token=${this.cancellationToken(id)}`,
+      expires_at: Math.floor(order.date.getTime() / 1000) + 35 * 60,
+    };
   }
 
-  private isUncertainStripeFailure(error: unknown): boolean {
-    return (
-      error instanceof Stripe.errors.StripeConnectionError ||
-      (error instanceof Stripe.errors.StripeAPIError &&
-        (error.statusCode === undefined || error.statusCode >= 500))
-    );
+  private createStripeSession(
+    id: string,
+    params: Stripe.Checkout.SessionCreateParams,
+  ): Promise<Stripe.Checkout.Session> {
+    return this.stripe.checkout.sessions.create(params, {
+      idempotencyKey: `checkout-${id}`,
+    });
+  }
+
+  private async findExistingSession(
+    id: string,
+  ): Promise<Stripe.Checkout.Session> {
+    let match: Stripe.Checkout.Session | undefined;
+    for await (const session of this.stripe.checkout.sessions.list({
+      limit: 100,
+    })) {
+      if (session.metadata?.checkoutID !== id || session.livemode) continue;
+      if (match) throw new Error('Multiple Stripe sessions match the checkout');
+      match = session;
+    }
+    if (!match) {
+      throw new Error(
+        'No matching Stripe session; manual investigation required',
+      );
+    }
+    return match;
   }
 
   async getForCustomer(id: string, customerID: number) {
@@ -324,10 +341,21 @@ export class StripeCheckoutService {
     for (const checkout of unfinished) {
       try {
         if (checkout.state === 'creating') {
-          const session = await this.createStripeSession(
-            checkout.id,
-            checkout.order,
-          );
+          const canRetry =
+            checkout.creationParams &&
+            Date.now() - checkout.order.date.getTime() < 23 * 60 * 60 * 1000;
+          const session = canRetry
+            ? await this.createStripeSession(
+                checkout.id,
+                checkout.creationParams as unknown as Stripe.Checkout.SessionCreateParams,
+              )
+            : await this.findExistingSession(checkout.id);
+          if (session.livemode) {
+            throw new Error('Stripe session does not match the checkout');
+          }
+          if (session.metadata?.checkoutID !== checkout.id) {
+            throw new Error('Stripe session does not match the checkout');
+          }
           const attached = await this.checkouts.attachSession(
             checkout.id,
             session.id,

@@ -14,6 +14,17 @@ const order = {
   orderItems: [{ unitPrice: 4.5, quantity: 2, product: { name: 'Test' } }],
 };
 const checkout = { id: checkoutID, sessionID: 'cs_test', state: 'open', order };
+const creationParams = {
+  mode: 'payment',
+  cancel_url: `http://localhost:3001/checkout/cancel?checkout=${checkoutID}&token=${createHmac('sha256', 'test-cancellation-secret').update(`stripe-checkout-cancel:${checkoutID}`).digest('hex')}`,
+};
+const creatingCheckout = {
+  ...checkout,
+  state: 'creating',
+  sessionID: null,
+  creationParams,
+  order: { ...order, date: new Date() },
+};
 const session = {
   id: 'cs_test',
   metadata: { checkoutID },
@@ -30,6 +41,7 @@ function setup() {
       sessions: {
         create: vi.fn(),
         expire: vi.fn(),
+        list: vi.fn(() => (async function* () {})()),
         retrieve: vi.fn().mockResolvedValue({
           ...session,
           status: 'open',
@@ -42,6 +54,7 @@ function setup() {
   const orders = { createOrder: vi.fn().mockResolvedValue(order) };
   const checkouts = {
     attachSession: vi.fn().mockResolvedValue({ count: 1 }),
+    saveCreationParams: vi.fn().mockResolvedValue({ count: 1 }),
     find: vi.fn().mockResolvedValue(checkout),
     findForCustomer: vi.fn(),
     findUnfinished: vi.fn().mockResolvedValue([]),
@@ -83,6 +96,39 @@ test('an uncertain Stripe API failure retains the reservation', async () => {
   );
   await expect(service.create(42)).rejects.toThrow('Unavailable');
   expect(checkouts.finish).not.toHaveBeenCalled();
+});
+
+test('checkout creation persists its parameters before contacting Stripe', async () => {
+  const { stripe, orders, checkouts, service } = setup();
+  stripe.checkout.sessions.create.mockResolvedValue({
+    ...session,
+    url: 'https://checkout.stripe.com/test',
+  });
+  await service.create(42);
+  const id = orders.createOrder.mock.calls[0][1];
+  const params = stripe.checkout.sessions.create.mock.calls[0][0];
+  expect(checkouts.saveCreationParams).toHaveBeenCalledWith(id, params);
+  expect(checkouts.saveCreationParams.mock.invocationCallOrder[0]).toBeLessThan(
+    stripe.checkout.sessions.create.mock.invocationCallOrder[0],
+  );
+  expect(stripe.checkout.sessions.create).toHaveBeenCalledWith(params, {
+    idempotencyKey: `checkout-${id}`,
+  });
+});
+
+test('checkout creation never calls Stripe when parameters cannot be saved', async () => {
+  const { stripe, checkouts, service } = setup();
+  checkouts.saveCreationParams.mockRejectedValue(new Error('Database error'));
+  await expect(service.create(42)).rejects.toThrow('Database error');
+  expect(stripe.checkout.sessions.create).not.toHaveBeenCalled();
+  expect(checkouts.finish).not.toHaveBeenCalled();
+});
+
+test('checkout creation never calls Stripe after losing its reservation', async () => {
+  const { stripe, checkouts, service } = setup();
+  checkouts.saveCreationParams.mockResolvedValue({ count: 0 });
+  await expect(service.create(42)).rejects.toThrow('no longer available');
+  expect(stripe.checkout.sessions.create).not.toHaveBeenCalled();
 });
 
 test('checkout creation rejects live or unusable Stripe sessions', async () => {
@@ -359,9 +405,7 @@ test.each([
 
 test('reconciliation keeps a reservation when Stripe cannot be reached', async () => {
   const { stripe, checkouts, service } = setup();
-  checkouts.findUnfinished.mockResolvedValue([
-    { ...checkout, state: 'creating', sessionID: null },
-  ]);
+  checkouts.findUnfinished.mockResolvedValue([creatingCheckout]);
   stripe.checkout.sessions.create.mockRejectedValue(
     new Stripe.errors.StripeConnectionError({ message: 'Connection lost' }),
   );
@@ -371,9 +415,7 @@ test('reconciliation keeps a reservation when Stripe cannot be reached', async (
 
 test('reconciliation keeps an uncertain reservation when Stripe rate limits a retry', async () => {
   const { stripe, checkouts, service } = setup();
-  checkouts.findUnfinished.mockResolvedValue([
-    { ...checkout, state: 'creating', sessionID: null },
-  ]);
+  checkouts.findUnfinished.mockResolvedValue([creatingCheckout]);
   stripe.checkout.sessions.create.mockRejectedValue(
     new Stripe.errors.StripeRateLimitError({
       message: 'Rate limited',
@@ -386,9 +428,7 @@ test('reconciliation keeps an uncertain reservation when Stripe rate limits a re
 
 test('reconciliation retains a creating reservation after a failed retry', async () => {
   const { stripe, checkouts, service } = setup();
-  checkouts.findUnfinished.mockResolvedValue([
-    { ...checkout, state: 'creating', sessionID: null },
-  ]);
+  checkouts.findUnfinished.mockResolvedValue([creatingCheckout]);
   stripe.checkout.sessions.create.mockRejectedValue(
     new Error('Invalid request'),
   );
@@ -398,9 +438,7 @@ test('reconciliation retains a creating reservation after a failed retry', async
 
 test('reconciliation records unexpected non-Error failures and retains reservations', async () => {
   const { stripe, checkouts, service } = setup();
-  checkouts.findUnfinished.mockResolvedValue([
-    { ...checkout, state: 'creating', sessionID: null },
-  ]);
+  checkouts.findUnfinished.mockResolvedValue([creatingCheckout]);
   stripe.checkout.sessions.create.mockRejectedValue('Unexpected failure');
   await service.reconcile();
   expect(checkouts.finish).not.toHaveBeenCalled();
@@ -412,9 +450,7 @@ test('reconciliation records unexpected non-Error failures and retains reservati
 
 test('reconciliation attaches and processes a recovered completed session', async () => {
   const { stripe, checkouts, service } = setup();
-  checkouts.findUnfinished.mockResolvedValue([
-    { ...checkout, state: 'creating', sessionID: null },
-  ]);
+  checkouts.findUnfinished.mockResolvedValue([creatingCheckout]);
   stripe.checkout.sessions.create.mockResolvedValue(session);
   await service.reconcile();
   expect(checkouts.attachSession).toHaveBeenCalledExactlyOnceWith(
@@ -434,6 +470,127 @@ test('reconciliation attaches and processes a recovered completed session', asyn
   );
 });
 
+test('reconciliation replays the saved parameters despite configuration and product changes', async () => {
+  const { stripe, orders, checkouts, service } = setup();
+  stripe.checkout.sessions.create.mockRejectedValue(
+    new Stripe.errors.StripeConnectionError({ message: 'Connection lost' }),
+  );
+  await expect(service.create(42)).rejects.toThrow('Connection lost');
+  const id = orders.createOrder.mock.calls[0][1];
+  const savedParams = checkouts.saveCreationParams.mock.calls[0][1];
+  checkouts.findUnfinished.mockResolvedValue([
+    {
+      ...creatingCheckout,
+      id,
+      creationParams: savedParams,
+      order: {
+        ...creatingCheckout.order,
+        orderItems: [{ ...order.orderItems[0], product: { name: 'Renamed' } }],
+      },
+    },
+  ]);
+  stripe.checkout.sessions.create.mockResolvedValue({
+    ...session,
+    metadata: { checkoutID: id },
+    status: 'open',
+  });
+  const rotated = new StripeCheckoutService(
+    stripe,
+    orders,
+    checkouts,
+    'https://new.example',
+    'rotated-secret',
+  );
+  await rotated.reconcile();
+  expect(stripe.checkout.sessions.create).toHaveBeenLastCalledWith(
+    savedParams,
+    {
+      idempotencyKey: `checkout-${id}`,
+    },
+  );
+  expect(checkouts.attachSession).toHaveBeenCalledWith(id, 'cs_test');
+});
+
+test.each(['legacy', 'stale'])(
+  'reconciliation finds an existing %s session without creating another',
+  async (kind) => {
+    const { stripe, checkouts, service } = setup();
+    checkouts.findUnfinished.mockResolvedValue([
+      {
+        ...creatingCheckout,
+        creationParams: kind === 'legacy' ? null : creationParams,
+        order: { ...order, date: new Date(Date.now() - 24 * 60 * 60 * 1000) },
+      },
+    ]);
+    stripe.checkout.sessions.list.mockImplementation(() =>
+      (async function* () {
+        yield { ...session, metadata: { checkoutID: 'other' } };
+        yield { ...session, livemode: true };
+        yield session;
+      })(),
+    );
+    await service.reconcile();
+    expect(stripe.checkout.sessions.create).not.toHaveBeenCalled();
+    expect(checkouts.attachSession).toHaveBeenCalledWith(checkoutID, 'cs_test');
+    expect(checkouts.finish).toHaveBeenCalledWith(
+      checkoutID,
+      'cs_test',
+      'paid',
+    );
+  },
+);
+
+test.each([
+  ['no', [], 'No matching Stripe session'],
+  ['multiple', [session, session], 'Multiple Stripe sessions'],
+])(
+  'reconciliation retains legacy reservations with %s matching sessions',
+  async (_label, sessions, error) => {
+    const { stripe, checkouts, service } = setup();
+    checkouts.findUnfinished.mockResolvedValue([
+      { ...creatingCheckout, creationParams: null },
+    ]);
+    stripe.checkout.sessions.list.mockImplementation(() =>
+      (async function* () {
+        yield* sessions;
+      })(),
+    );
+    await service.reconcile();
+    expect(stripe.checkout.sessions.create).not.toHaveBeenCalled();
+    expect(checkouts.attachSession).not.toHaveBeenCalled();
+    expect(checkouts.finish).not.toHaveBeenCalled();
+    expect(logger.error).toHaveBeenCalledWith(
+      'Failed to reconcile Stripe checkout',
+      expect.objectContaining({
+        checkoutID,
+        error: expect.stringContaining(error),
+      }),
+    );
+  },
+);
+
+test.each([
+  { ...session, livemode: true },
+  { ...session, metadata: { checkoutID: 'other' } },
+  { ...session, metadata: null },
+])(
+  'reconciliation rejects an unexpected session returned on retry',
+  async (invalid) => {
+    const { stripe, checkouts, service } = setup();
+    checkouts.findUnfinished.mockResolvedValue([creatingCheckout]);
+    stripe.checkout.sessions.create.mockResolvedValue(invalid);
+    await service.reconcile();
+    expect(checkouts.attachSession).not.toHaveBeenCalled();
+    expect(checkouts.finish).not.toHaveBeenCalled();
+    expect(logger.error).toHaveBeenCalledWith(
+      'Failed to reconcile Stripe checkout',
+      expect.objectContaining({
+        error: 'Stripe session does not match the checkout',
+      }),
+    );
+  },
+);
+
 test.each([
   ['same open session', checkout],
   ['different session', { ...checkout, sessionID: 'cs_other' }],
@@ -442,9 +599,7 @@ test.each([
   'reconciliation handles a raced attachment with %s',
   async (_name, current) => {
     const { stripe, checkouts, service } = setup();
-    checkouts.findUnfinished.mockResolvedValue([
-      { ...checkout, state: 'creating', sessionID: null },
-    ]);
+    checkouts.findUnfinished.mockResolvedValue([creatingCheckout]);
     stripe.checkout.sessions.create.mockResolvedValue({
       ...session,
       status: 'open',
@@ -458,9 +613,7 @@ test.each([
 
 test('reconciliation restores stock for a recovered expired session', async () => {
   const { stripe, checkouts, service } = setup();
-  checkouts.findUnfinished.mockResolvedValue([
-    { ...checkout, state: 'creating', sessionID: null },
-  ]);
+  checkouts.findUnfinished.mockResolvedValue([creatingCheckout]);
   stripe.checkout.sessions.create.mockResolvedValue({
     ...session,
     status: 'expired',

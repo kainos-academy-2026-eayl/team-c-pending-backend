@@ -214,7 +214,13 @@ session is cancelled or expires. The backend periodically reconciles unfinished
 session creation requests and Stripe session states while it is running. It keeps
 stock reserved while an asynchronous payment is still processing. If an
 uncertain session cannot be recovered, the reservation remains in place and the
-failure is logged for investigation.
+failure is logged for investigation. Creation parameters are stored before
+contacting Stripe and replayed unchanged with the original idempotency key.
+For older reservations without saved parameters, or retries past 23 hours, the
+backend searches existing Stripe sessions by checkout ID instead of creating a
+new session. Missing or ambiguous matches require manual investigation; do not
+release stock until the Stripe payment outcome is confirmed. A secret rotation
+can make an older return token invalid, in which case use manual cancellation.
 
 Hiding a product expires its open unpaid checkout sessions before the product
 is hidden. A checkout being created or a payment processing blocks hiding; retry

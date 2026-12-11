@@ -1,4 +1,5 @@
 import { expect, test, vi } from 'vitest';
+import { Prisma } from '../src/generated/prisma/client.ts';
 import { StripeCheckoutRepository } from '../src/prisma_repo/stripe_checkout_repository.ts';
 
 function setup() {
@@ -46,6 +47,16 @@ test('checkout access is scoped to the customer and session transitions are cond
   expect(client.stripeCheckout.updateMany).toHaveBeenCalledWith({
     where: { id: 'checkout', state: 'creating', sessionID: null },
     data: { sessionID: 'cs_test', state: 'open' },
+  });
+  await repository.saveCreationParams('checkout', { mode: 'payment' });
+  expect(client.stripeCheckout.updateMany).toHaveBeenCalledWith({
+    where: {
+      id: 'checkout',
+      state: 'creating',
+      sessionID: null,
+      creationParams: { equals: Prisma.DbNull },
+    },
+    data: { creationParams: { mode: 'payment' } },
   });
   await repository.markProcessing('checkout', 'cs_test');
   expect(client.stripeCheckout.updateMany).toHaveBeenCalledWith({

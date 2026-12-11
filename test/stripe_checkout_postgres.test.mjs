@@ -130,6 +130,44 @@ describe.skipIf(!connectionString)(
       return { checkout, session };
     }
 
+    test('persists and replays the original request after an interrupted creation', async () => {
+      stripe.checkout.sessions.create.mockRejectedValueOnce(
+        new Stripe.errors.StripeConnectionError({ message: 'Connection lost' }),
+      );
+      await expect(service.create(customerID)).rejects.toThrow(
+        'Connection lost',
+      );
+      const checkout = await client.stripeCheckout.findFirstOrThrow({
+        where: { order: { customerID } },
+      });
+      const params = stripe.checkout.sessions.create.mock.calls[0][0];
+      expect(checkout.creationParams).toEqual(params);
+      await client.product.update({
+        where: { productID },
+        data: { name: 'Renamed' },
+      });
+      stripe.checkout.sessions.create.mockResolvedValueOnce({
+        id: 'cs_test_fixture',
+        metadata: { checkoutID: checkout.id },
+        livemode: false,
+        status: 'open',
+      });
+      const rotated = new StripeCheckoutService(
+        stripe,
+        orders,
+        checkouts,
+        'https://new.example',
+        'rotated-secret',
+      );
+      await rotated.reconcile();
+      expect(stripe.checkout.sessions.create).toHaveBeenLastCalledWith(params, {
+        idempotencyKey: `checkout-${checkout.id}`,
+      });
+      expect((await checkouts.find(checkout.id)).sessionID).toBe(
+        'cs_test_fixture',
+      );
+    });
+
     test('reserves stock, uses server prices, and confirms only verified paid events', async () => {
       const { checkout, session } = await createCheckout();
       expect(
@@ -307,7 +345,7 @@ describe.skipIf(!connectionString)(
       ).toBe(0);
     });
 
-    test('a failed Stripe request restores the reservation and basket', async () => {
+    test('an unclassified Stripe failure retains the reservation', async () => {
       stripe.checkout.sessions.create.mockRejectedValue(
         new Error('Stripe unavailable'),
       );
@@ -317,18 +355,15 @@ describe.skipIf(!connectionString)(
       expect(
         (await client.product.findUniqueOrThrow({ where: { productID } }))
           .quantity,
-      ).toBe(3);
-      expect(
-        (await client.basketEntry.findFirstOrThrow({ where: { customerID } }))
-          .quantity,
-      ).toBe(2);
+      ).toBe(1);
+      expect(await client.basketEntry.count({ where: { customerID } })).toBe(0);
       expect(
         (
           await client.stripeCheckout.findFirstOrThrow({
             where: { order: { customerID } },
           })
         ).state,
-      ).toBe('cancelled');
+      ).toBe('creating');
     });
 
     test('recovers an uncertain Stripe response idempotently without releasing stock', async () => {
@@ -347,6 +382,12 @@ describe.skipIf(!connectionString)(
           .quantity,
       ).toBe(1);
 
+      stripe.checkout.sessions.create.mockResolvedValueOnce({
+        id: 'cs_test_fixture',
+        metadata: { checkoutID: checkout.id },
+        livemode: false,
+        status: 'open',
+      });
       await service.reconcile();
       expect((await checkouts.find(checkout.id)).state).toBe('open');
       expect(stripe.checkout.sessions.create).toHaveBeenCalledTimes(2);
@@ -428,8 +469,19 @@ describe.skipIf(!connectionString)(
         where: { id },
         data: { createdAt: new Date(Date.now() - 6 * 60_000) },
       });
+      stripe.checkout.sessions.list = vi.fn(() =>
+        (async function* () {
+          yield {
+            id: 'cs_test_fixture',
+            metadata: { checkoutID: id },
+            livemode: false,
+            status: 'open',
+          };
+        })(),
+      );
       await service.reconcile();
       expect((await checkouts.find(id)).state).toBe('open');
+      expect(stripe.checkout.sessions.create).not.toHaveBeenCalled();
       expect(
         (await client.product.findUniqueOrThrow({ where: { productID } }))
           .quantity,
