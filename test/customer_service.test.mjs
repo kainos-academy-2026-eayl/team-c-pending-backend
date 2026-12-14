@@ -175,6 +175,30 @@ test('customer administration rejects non-admin users before repository access',
   expect(repository.create).not.toHaveBeenCalled();
 });
 
+test('audits a missing customer lookup as a failure', async () => {
+  const audit = vi.spyOn(logger, 'audit').mockImplementation(() => {});
+  const repository = {
+    findByID: vi.fn(async (id) =>
+      id === 1 ? { customerID: 1, role: 'admin' } : null,
+    ),
+  };
+
+  try {
+    await expect(
+      new CustomerService(repository).findByID(2, 1),
+    ).resolves.toBeNull();
+    expect(audit).toHaveBeenCalledExactlyOnceWith('Admin action', {
+      eventType: 'admin_audit',
+      action: 'customer.read',
+      actorID: 1,
+      targetID: 2,
+      outcome: 'failure',
+    });
+  } finally {
+    audit.mockRestore();
+  }
+});
+
 test('audits privileged customer actions and failures, but not self-service', async () => {
   const audit = vi.spyOn(logger, 'audit').mockImplementation(() => {});
   const repository = {
