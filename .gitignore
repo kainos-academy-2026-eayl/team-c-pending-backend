@@ -10,3 +10,4 @@ dev.db
 *.log
 
 /src/generated/prisma
+/code_reviews/
