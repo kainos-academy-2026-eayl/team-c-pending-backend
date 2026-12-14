@@ -25,7 +25,9 @@ async function withRegistrationServer(
   const app = express();
   app.use(express.json());
   app.locals.customerService = customerService;
-  app.locals.loginService = { issueToken: vi.fn().mockReturnValue('test-token') };
+  app.locals.loginService = {
+    issueToken: vi.fn().mockReturnValue('test-token'),
+  };
   app.use(registrationRouter);
   const server = app.listen(0, '127.0.0.1');
 
@@ -108,24 +110,27 @@ describe.skipIf(!connectionString)('registration against PostgreSQL', () => {
       },
     });
 
-    await withRegistrationServer(new CustomerService(repository), async (url) => {
-      const response = await fetch(`${url}/register`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          firstName: injectionText,
-          lastName: 'Customer',
-          email: registrationEmail,
-          password: 'Password123!',
-        }),
-      });
+    await withRegistrationServer(
+      new CustomerService(repository),
+      async (url) => {
+        const response = await fetch(`${url}/register`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            firstName: injectionText,
+            lastName: 'Customer',
+            email: registrationEmail,
+            password: 'Password123!',
+          }),
+        });
 
-      expect(response.status).toBe(201);
-      expect(await response.json()).toMatchObject({
-        firstName: injectionText,
-        email: registrationEmail,
-      });
-    });
+        expect(response.status).toBe(201);
+        expect(await response.json()).toMatchObject({
+          firstName: injectionText,
+          email: registrationEmail,
+        });
+      },
+    );
 
     await expect(
       client.customer.findUnique({ where: { email: registrationEmail } }),
