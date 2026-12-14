@@ -3,7 +3,6 @@
 import express, { type Express } from 'express';
 import Stripe from 'stripe';
 import { correlationIdMiddleware } from './middleware/correlation_id';
-import { requireAdmin } from './middleware/require_admin';
 import 'dotenv/config';
 import basketController from './controllers/basket_controller';
 import { createCustomerRouter } from './controllers/customer_controller';
@@ -25,6 +24,7 @@ import { ProductRepository } from './prisma_repo/product_repository';
 import ReviewRepository from './prisma_repo/review_repository';
 import { StripeCheckoutRepository } from './prisma_repo/stripe_checkout_repository';
 import prisma from './prismaClient';
+import { AuthorizationService } from './services/authorization_service';
 import BasketService from './services/basket_service';
 import { CustomerService } from './services/customer_service';
 import { LoginService } from './services/login_service';
@@ -51,6 +51,7 @@ export function createApp(): Express {
 
   // initialize repositories and services
   const customerRepository = new CustomerRepository();
+  const authorizationService = new AuthorizationService(customerRepository);
   const customerService = new CustomerService(customerRepository);
   const loginService = new LoginService(
     customerRepository,
@@ -58,7 +59,7 @@ export function createApp(): Express {
   );
   const productRepository = new ProductRepository();
   const orderRepository = new OrderRepository();
-  const orderService = new OrderService(orderRepository);
+  const orderService = new OrderService(orderRepository, authorizationService);
   const stripeEnabled = process.env.STRIPE_CHECKOUT_ENABLED === 'true';
   let checkoutService: StripeCheckoutService | undefined;
   if (stripeEnabled) {
@@ -120,7 +121,11 @@ export function createApp(): Express {
     );
     app.locals.stripeCheckoutService = checkoutService;
   }
-  const productService = new ProductService(productRepository, checkoutService);
+  const productService = new ProductService(
+    productRepository,
+    checkoutService,
+    authorizationService,
+  );
   app.use(express.json({ limit: '100kb' }));
 
   app.locals.basketService = new BasketService(new BasketRepository(prisma));
@@ -138,7 +143,5 @@ export function createApp(): Express {
   if (checkoutService) {
     app.use('/stripe/checkout', createStripeCheckoutRouter(checkoutService));
   }
-  app.use('/admin', requireAdmin);
-
   return app;
 }

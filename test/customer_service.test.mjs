@@ -26,13 +26,13 @@ vi.mock('../src/prismaClient.ts', () => {
   return { default: prismaMock };
 });
 
-import { CustomerController } from '../src/controllers/customer_controller.ts';
+import logger from '../src/lib/logger.ts';
 import { CustomerRepository } from '../src/prisma_repo/customer_repository.ts';
 import prisma from '../src/prismaClient.ts';
 import { CustomerService } from '../src/services/customer_service.ts';
 
 test('customer repository delegates all operations to Prisma', async () => {
-  const customer = { customerID: 1, email: 'user@example.com' };
+  const customer = { customerID: 1, email: 'user@example.com', role: 'Admin' };
   const repository = new CustomerRepository();
   prisma.customer.findMany.mockResolvedValue([customer]);
   prisma.customer.findUnique.mockResolvedValue(customer);
@@ -80,7 +80,7 @@ test('customer repository delegates all operations to Prisma', async () => {
 });
 
 test('customer service delegates its operations to the repository', async () => {
-  const customer = { customerID: 1, email: 'user@example.com' };
+  const customer = { customerID: 1, email: 'user@example.com', role: 'Admin' };
   const repository = {
     findMany: vi.fn().mockResolvedValue([customer]),
     findByID: vi.fn().mockResolvedValue(customer),
@@ -89,10 +89,12 @@ test('customer service delegates its operations to the repository', async () => 
   };
   const service = new CustomerService(repository);
 
-  await expect(service.findAll()).resolves.toEqual([customer]);
-  await expect(service.findByID(customer.customerID)).resolves.toBe(customer);
+  await expect(service.findAll(1)).resolves.toEqual([customer]);
+  await expect(service.findByID(customer.customerID, 1)).resolves.toBe(
+    customer,
+  );
   const changes = { firstName: 'Updated' };
-  await expect(service.update(customer.customerID, changes)).resolves.toBe(
+  await expect(service.update(customer.customerID, changes, 1)).resolves.toBe(
     customer,
   );
   const data = {
@@ -104,9 +106,7 @@ test('customer service delegates its operations to the repository', async () => 
   await expect(service.create(data)).resolves.toBe(customer);
 
   expect(repository.findMany).toHaveBeenCalledOnce();
-  expect(repository.findByID).toHaveBeenCalledExactlyOnceWith(
-    customer.customerID,
-  );
+  expect(repository.findByID).toHaveBeenCalledWith(customer.customerID);
   expect(repository.update).toHaveBeenCalledExactlyOnceWith(
     customer.customerID,
     changes,
@@ -122,45 +122,155 @@ test('customer service delegates its operations to the repository', async () => 
   expect(getRounds(storedPassword)).toBe(12);
 });
 
-test('customer service CheckRole returns the customer allowed by the repository', async () => {
-  const customer = {
+test('customer updates allow the owner or an admin, and reject others', async () => {
+  const repository = {
+    findByID: vi.fn(async (id) =>
+      id === 1
+        ? { customerID: 1, role: 'customer' }
+        : id === 2
+          ? { customerID: 2, role: 'Admin' }
+          : null,
+    ),
+    update: vi.fn().mockResolvedValue({ customerID: 1 }),
+  };
+  const service = new CustomerService(repository);
+  await expect(service.update(1, { firstName: 'Owner' }, 1)).resolves.toEqual({
     customerID: 1,
-    email: 'admin@example.com',
-    role: 'admin',
-  };
-  const repository = {
-    CheckRole: vi.fn().mockResolvedValue(customer),
-  };
-  const service = new CustomerService(repository);
-
-  await expect(service.CheckRole(customer.customerID)).resolves.toBe(customer);
-  expect(repository.CheckRole).toHaveBeenCalledExactlyOnceWith(
-    customer.customerID,
-  );
-});
-
-test.each([
-  'Customer not found',
-  'Customers cannot perform this action',
-  'Database unavailable',
-])('customer service CheckRole propagates "%s"', async (message) => {
-  const error = new Error(message);
-  const repository = {
-    CheckRole: vi.fn().mockRejectedValue(error),
-  };
-  const service = new CustomerService(repository);
-
-  await expect(service.CheckRole(1)).rejects.toBe(error);
-  expect(repository.CheckRole).toHaveBeenCalledExactlyOnceWith(1);
-});
-
-test('customer controller looks up a customer by email', async () => {
-  const customer = { customerID: 1, email: 'user@example.com' };
-  prisma.customer.findUnique.mockResolvedValue(customer);
-  const controller = new CustomerController({});
-
-  await expect(controller.findByEmail(customer.email)).resolves.toBe(customer);
-  expect(prisma.customer.findUnique).toHaveBeenCalledWith({
-    where: { email: customer.email },
   });
+  await expect(service.update(1, { firstName: 'Admin' }, 2)).resolves.toEqual({
+    customerID: 1,
+  });
+  await expect(service.update(2, { firstName: 'Other' }, 1)).rejects.toThrow(
+    'not authorized',
+  );
+  await expect(service.update(3, { firstName: 'Deleted' }, 3)).rejects.toThrow(
+    'not authorized',
+  );
+  expect(repository.update).toHaveBeenCalledTimes(2);
+});
+
+test('customer administration rejects non-admin users before repository access', async () => {
+  const repository = {
+    findByID: vi.fn().mockResolvedValue({ role: 'customer' }),
+    findMany: vi.fn(),
+    delete: vi.fn(),
+    create: vi.fn(),
+  };
+  const service = new CustomerService(repository);
+  await expect(service.findAll(1)).rejects.toThrow('not authorized');
+  await expect(service.delete(2, 1)).rejects.toThrow('not authorized');
+  await expect(
+    service.createForAdmin(
+      {
+        firstName: 'A',
+        lastName: 'B',
+        email: 'a@example.com',
+        password: 'password',
+      },
+      1,
+    ),
+  ).rejects.toThrow('not authorized');
+  expect(repository.findMany).not.toHaveBeenCalled();
+  expect(repository.delete).not.toHaveBeenCalled();
+  expect(repository.create).not.toHaveBeenCalled();
+});
+
+test('audits privileged customer actions and failures, but not self-service', async () => {
+  const audit = vi.spyOn(logger, 'audit').mockImplementation(() => {});
+  const repository = {
+    findByID: vi.fn(async (id) => ({
+      customerID: id,
+      role: id === 1 ? 'admin' : 'customer',
+    })),
+    findMany: vi.fn().mockResolvedValue([]),
+    update: vi.fn().mockResolvedValue({ customerID: 2 }),
+    delete: vi.fn().mockRejectedValue(new Error('database details')),
+    create: vi.fn().mockResolvedValue({ customerID: 3 }),
+  };
+  const service = new CustomerService(repository);
+
+  try {
+    await service.findAll(1);
+    await service.findByID(1, 1);
+    await service.findByID(2, 1);
+    await service.update(1, { email: 'private@example.com' }, 1);
+    await service.update(2, { email: 'private@example.com' }, 1);
+    await expect(
+      service.update(1, { firstName: 'Private' }, 2),
+    ).rejects.toThrow();
+    await expect(service.delete(2, 1)).rejects.toThrow('database details');
+    await service.createForAdmin(
+      {
+        firstName: 'Private',
+        lastName: 'Name',
+        email: 'private@example.com',
+        password: 'secret',
+      },
+      1,
+    );
+
+    expect(audit.mock.calls).toEqual([
+      [
+        'Admin action',
+        {
+          eventType: 'admin_audit',
+          action: 'customer.list',
+          actorID: 1,
+          outcome: 'success',
+        },
+      ],
+      [
+        'Admin action',
+        {
+          eventType: 'admin_audit',
+          action: 'customer.read',
+          actorID: 1,
+          targetID: 2,
+          outcome: 'success',
+        },
+      ],
+      [
+        'Admin action',
+        {
+          eventType: 'admin_audit',
+          action: 'customer.update',
+          actorID: 1,
+          targetID: 2,
+          outcome: 'success',
+        },
+      ],
+      [
+        'Admin action',
+        {
+          eventType: 'admin_audit',
+          action: 'customer.update',
+          actorID: 2,
+          targetID: 1,
+          outcome: 'denied',
+        },
+      ],
+      [
+        'Admin action',
+        {
+          eventType: 'admin_audit',
+          action: 'customer.delete',
+          actorID: 1,
+          targetID: 2,
+          outcome: 'failure',
+        },
+      ],
+      [
+        'Admin action',
+        {
+          eventType: 'admin_audit',
+          action: 'customer.create',
+          actorID: 1,
+          targetID: 3,
+          outcome: 'success',
+        },
+      ],
+    ]);
+  } finally {
+    audit.mockRestore();
+  }
 });

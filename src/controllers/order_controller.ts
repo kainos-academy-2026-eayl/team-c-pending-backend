@@ -1,8 +1,11 @@
 import { type Request, type Response, Router } from 'express';
 import { z } from 'zod';
 import { Prisma } from '../generated/prisma/client';
-import { requireAdmin } from '../middleware/require_admin';
-import type { LoginService } from '../services/login_service';
+import { auditRequest } from '../lib/audit';
+import {
+  authorizationErrorHandler,
+  requireAuthentication,
+} from '../middleware/authentication';
 import type OrderService from '../services/order_service';
 import {
   OrderBasketEmptyError,
@@ -42,8 +45,8 @@ function isRecordNotFound(error: unknown): boolean {
 export class OrderController {
   constructor(private orderService: OrderService) {}
 
-  async getAllForAdmin(res: Response): Promise<void> {
-    res.json(await this.orderService.findAllForAdmin());
+  async getAllForAdmin(res: CustomerResponse): Promise<void> {
+    res.json(await this.orderService.findAllForAdmin(res.locals.customerID));
   }
 
   async getAll(res: CustomerResponse): Promise<void> {
@@ -87,12 +90,14 @@ export class OrderController {
     }
 
     try {
-      res.status(201).json(
-        await this.orderService.createOrder({
-          ...result.data,
-          customerID: res.locals.customerID,
-        }),
-      );
+      res
+        .status(201)
+        .json(
+          await this.orderService.createOrder(
+            result.data,
+            res.locals.customerID,
+          ),
+        );
     } catch (error) {
       if (
         error instanceof Prisma.PrismaClientKnownRequestError &&
@@ -205,28 +210,14 @@ export function createOrderRouter(
   const router = Router();
   const controller = new OrderController(orderService);
 
-  router.get('/admin', requireAdmin, (_req, res) =>
-    controller.getAllForAdmin(res),
+  router.get(
+    '/admin',
+    auditRequest('order.list'),
+    requireAuthentication,
+    (_req, res: CustomerResponse) => controller.getAllForAdmin(res),
   );
 
-  router.use(async (req, res: CustomerResponse, next) => {
-    const token = req.get('Authorization')?.match(/^Bearer\s+(\S+)$/i)?.[1];
-    if (!token) {
-      res.status(401).json({ error: 'A Bearer token is required' });
-      return;
-    }
-
-    const loginService: LoginService = req.app.locals.loginService;
-    const customerID = await loginService.getCustomerIDFromToken(token);
-    if (!customerID) {
-      res.status(401).json({ error: 'Invalid or expired token' });
-      return;
-    }
-
-    res.locals.customerID = customerID;
-    next();
-  });
-
+  router.use(requireAuthentication);
   router.get('/', (_req, res: CustomerResponse) => controller.getAll(res));
   router.get('/:orderID', (req, res: CustomerResponse) =>
     controller.getByID(req, res),
@@ -245,5 +236,6 @@ export function createOrderRouter(
     controller.delete(req, res),
   );
 
+  router.use(authorizationErrorHandler);
   return router;
 }

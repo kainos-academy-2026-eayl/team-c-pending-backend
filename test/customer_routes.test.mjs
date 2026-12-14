@@ -2,16 +2,18 @@ import { once } from 'node:events';
 import express from 'express';
 import { expect, test, vi } from 'vitest';
 import { createCustomerRouter } from '../src/controllers/customer_controller.ts';
+import logger from '../src/lib/logger.ts';
 import { CustomerHasActiveStripeCheckoutError } from '../src/prisma_repo/customer_repository.ts';
+import { AuthorizationError } from '../src/services/authorization_service.ts';
+import { CustomerService } from '../src/services/customer_service.ts';
 
 async function withServer(customerService, run) {
   const app = express();
   app.use(express.json());
   app.locals.loginService = {
-    getCustomerDetailsFromToken: vi.fn().mockImplementation(async (token) => {
-      if (token === 'non-admin-token') return { role: 'customer' };
-      if (token === 'capital-admin-token') return { role: 'Admin' };
-      return { role: 'admin' };
+    getCustomerIDFromToken: vi.fn().mockImplementation(async (token) => {
+      if (token === 'non-admin-token') return 2;
+      return 1;
     }),
   };
   app.locals.basketService = {};
@@ -67,7 +69,7 @@ test('POST /customers preserves the existing creation response', async () => {
     password: 'submitted-password',
   };
   const service = {
-    create: vi.fn().mockResolvedValue({ customerID: 1, ...data }),
+    createForAdmin: vi.fn().mockResolvedValue({ customerID: 1, ...data }),
   };
 
   await withServer(service, async (url) => {
@@ -82,7 +84,7 @@ test('POST /customers preserves the existing creation response', async () => {
 
     expect(response.status).toBe(200);
     expect(await response.json()).toBe('All okay');
-    expect(service.create).toHaveBeenCalledExactlyOnceWith(data);
+    expect(service.createForAdmin).toHaveBeenCalledExactlyOnceWith(data, 1);
   });
 });
 
@@ -107,7 +109,7 @@ test('PATCH /customers/:customerID updates customer details', async () => {
 
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual(customer);
-    expect(service.update).toHaveBeenCalledExactlyOnceWith(1, changes);
+    expect(service.update).toHaveBeenCalledExactlyOnceWith(1, changes, 1);
   });
 });
 
@@ -142,7 +144,7 @@ test.each(['GET', 'POST'])(
     const error = new Error('Database unavailable');
     const service = {
       findAll: vi.fn().mockRejectedValue(error),
-      create: vi.fn().mockRejectedValue(error),
+      createForAdmin: vi.fn().mockRejectedValue(error),
     };
 
     await withServer(service, async (url) => {
@@ -172,7 +174,9 @@ test.each(['GET', 'POST'])(
 );
 
 test('GET /customers rejects users without admin access', async () => {
-  const service = { findAll: vi.fn() };
+  const service = {
+    findAll: vi.fn().mockRejectedValue(new AuthorizationError()),
+  };
 
   await withServer(service, async (url) => {
     const missingToken = await fetch(`${url}/customers`);
@@ -182,7 +186,7 @@ test('GET /customers rejects users without admin access', async () => {
       headers: { Authorization: 'Bearer non-admin-token' },
     });
     expect(customerToken.status).toBe(403);
-    expect(service.findAll).not.toHaveBeenCalled();
+    expect(service.findAll).toHaveBeenCalledExactlyOnceWith(2);
   });
 });
 
@@ -208,7 +212,123 @@ test('customer deletion is blocked while a Stripe checkout is active', async () 
       method: 'DELETE',
       headers: { Authorization: 'Bearer test-admin-token' },
     });
+
     expect(response.status).toBe(409);
     expect(await response.json()).toEqual({ error: error.message });
   });
+});
+
+test('customer update enforces service ownership and current admin role', async () => {
+  const repository = {
+    findByID: vi.fn(async (id) => ({
+      customerID: id,
+      role: id === 1 ? 'admin' : 'customer',
+    })),
+    update: vi.fn(async (customerID, data) => ({
+      customerID,
+      ...data,
+      role: 'customer',
+    })),
+  };
+  await withServer(new CustomerService(repository), async (url) => {
+    const update = (id, token) =>
+      fetch(`${url}/customers/${id}`, {
+        method: 'PATCH',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ firstName: 'Updated' }),
+      });
+
+    expect((await update(2, 'non-admin-token')).status).toBe(200);
+    expect((await update(2, 'admin-token')).status).toBe(200);
+    expect((await update(1, 'non-admin-token')).status).toBe(403);
+    expect(repository.update).toHaveBeenCalledTimes(2);
+  });
+});
+
+test('audits admin request failures before service execution without duplicating service events', async () => {
+  const audit = vi.spyOn(logger, 'audit').mockImplementation(() => {});
+  const repository = {
+    findByID: vi.fn(async (id) => ({
+      customerID: id,
+      role: id === 1 ? 'admin' : 'customer',
+    })),
+    findMany: vi.fn().mockResolvedValue([]),
+    update: vi.fn().mockResolvedValue({
+      customerID: 2,
+      firstName: 'Updated',
+      role: 'customer',
+    }),
+  };
+  try {
+    await withServer(new CustomerService(repository), async (url) => {
+      expect((await fetch(`${url}/customers`)).status).toBe(401);
+      expect(
+        (
+          await fetch(`${url}/customers`, {
+            headers: { Authorization: 'Bearer admin-token' },
+          })
+        ).status,
+      ).toBe(200);
+      const patch = (id, token, body) =>
+        fetch(`${url}/customers/${id}`, {
+          method: 'PATCH',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify(body),
+        });
+      expect((await patch(2, 'admin-token', {})).status).toBe(400);
+      expect((await patch(2, 'non-admin-token', {})).status).toBe(400);
+      expect(
+        (await patch(2, 'admin-token', { firstName: 'Updated' })).status,
+      ).toBe(200);
+      expect(
+        (await patch(1, 'non-admin-token', { firstName: 'Updated' })).status,
+      ).toBe(403);
+    });
+    expect(audit.mock.calls.map(([, event]) => event)).toEqual([
+      {
+        eventType: 'admin_audit',
+        action: 'customer.list',
+        actorID: undefined,
+        targetID: undefined,
+        outcome: 'denied',
+        statusCode: 401,
+      },
+      {
+        eventType: 'admin_audit',
+        action: 'customer.list',
+        actorID: 1,
+        outcome: 'success',
+      },
+      {
+        eventType: 'admin_audit',
+        action: 'customer.update',
+        actorID: 1,
+        targetID: 2,
+        outcome: 'failure',
+        statusCode: 400,
+      },
+      {
+        eventType: 'admin_audit',
+        action: 'customer.update',
+        actorID: 1,
+        targetID: 2,
+        outcome: 'success',
+      },
+      {
+        eventType: 'admin_audit',
+        action: 'customer.update',
+        actorID: 2,
+        targetID: 1,
+        outcome: 'denied',
+      },
+    ]);
+  } finally {
+    audit.mockRestore();
+  }
 });

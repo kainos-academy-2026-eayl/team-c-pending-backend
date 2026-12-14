@@ -8,7 +8,7 @@ export default class ReviewService {
     return this.reviewRepository.findByProductID(productID);
   }
 
-  create(review: Review) {
-    return this.reviewRepository.create(review);
+  create(review: Omit<Review, 'customerID'>, actorID: number) {
+    return this.reviewRepository.create({ ...review, customerID: actorID });
   }
 }

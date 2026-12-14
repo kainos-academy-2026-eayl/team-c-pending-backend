@@ -59,10 +59,34 @@ test('writes structured logs to the console without creating log files', async (
       level: 'info',
       message: 'console test',
     });
+
     expect(await readdir(directory)).toEqual([]);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
+});
+
+test('audit events are emitted even when the ordinary log level is error', () => {
+  const loggerUrl = new URL('../src/lib/logger.ts', import.meta.url).href;
+  const result = spawnSync(
+    process.execPath,
+    [
+      '--import',
+      import.meta.resolve('tsx'),
+      '--input-type=module',
+      '-e',
+      `import logger, { runWithCorrelationId } from ${JSON.stringify(loggerUrl)}; runWithCorrelationId('request-1', () => logger.audit('Admin action', { action: 'product.update', actorID: 1 }));`,
+    ],
+    { encoding: 'utf8', env: { ...process.env, LOG_LEVEL: 'error' } },
+  );
+  expect(result.status).toBe(0);
+  expect(JSON.parse(result.stdout)).toMatchObject({
+    message: 'Admin action',
+    level: 'info',
+    correlationId: 'request-1',
+    action: 'product.update',
+    actorID: 1,
+  });
 });
 
 test('logs circular and BigInt metadata without blocking telemetry', () => {

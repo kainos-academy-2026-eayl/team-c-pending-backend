@@ -23,23 +23,6 @@ export class CustomerRepository {
     return prisma.customer.findUnique({ where: { customerID } });
   }
 
-  //finds specific customers with IDs;
-  async CheckRole(customerID: number): Promise<Customer> {
-    const customer = await prisma.customer.findUnique({
-      where: { customerID },
-    });
-
-    if (!customer) {
-      throw new Error('Customer not found');
-    }
-
-    if (customer.role === 'customer') {
-      throw new Error('Customers cannot perform this action');
-    }
-
-    return customer;
-  }
-
   // creates new customer in database
   create(data: {
     firstName: string;

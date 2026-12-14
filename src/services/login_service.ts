@@ -175,6 +175,7 @@ export class LoginService {
     if (!Number.isSafeInteger(customerID)) {
       return null;
     }
-    return customerID;
+    const customer = await this.customerRepository.findByID(customerID);
+    return customer ? customerID : null;
   }
 }

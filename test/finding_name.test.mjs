@@ -191,10 +191,26 @@ test('customer details use the token customer ID to total basket quantities', as
 });
 
 test('getCustomerIDFromToken returns the numeric ID from a valid token', async () => {
-  const service = new LoginService({}, secret);
+  const service = new LoginService(
+    {
+      findByID: vi.fn().mockResolvedValue({ customerID: 42 }),
+    },
+    secret,
+  );
   const token = jwt.sign({}, secret, { subject: '42' });
 
   await expect(service.getCustomerIDFromToken(token)).resolves.toBe(42);
+});
+
+test('getCustomerIDFromToken rejects a token for a deleted customer', async () => {
+  const service = new LoginService(
+    {
+      findByID: vi.fn().mockResolvedValue(null),
+    },
+    secret,
+  );
+  const token = jwt.sign({}, secret, { subject: '42' });
+  await expect(service.getCustomerIDFromToken(token)).resolves.toBeNull();
 });
 
 test.each([

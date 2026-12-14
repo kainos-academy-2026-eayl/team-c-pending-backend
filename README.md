@@ -15,6 +15,25 @@ A starter repository for building Node.js HTTP services in the Technologist Acad
 
 This provides an Express service with TypeScript, a production build, Biome linting, and Vitest tests. `GET /health` returns service status and the current UTC timestamp. 
 
+## Authorization
+
+Bearer tokens identify the caller and are rejected if the account was deleted;
+services check the current database role for
+admin operations. `GET /customers`, `POST /customers`, `DELETE /customers/:id`,
+`GET /products/admin`, `POST /products`, `PATCH /products/:id`, disabled
+`DELETE /products/:id`, and `GET /orders/admin` require an admin. A customer
+may also `PATCH /customers/:id` for their own ID; admins may update any account.
+Orders, baskets, reviews and Stripe checkouts use the caller's customer ID.
+
+Previously unauthenticated routes retained as public by design: `POST /login`,
+`POST /register`, `GET /health`, `GET /health/ready`, `GET /products`,
+`GET /products/category`, `GET /products/categories`,
+`GET /products/best-sellers`, `GET /products/:productID` and
+`GET /products/:productID/in-stock`. No new login requirement was added to
+these routes. `POST /stripe/webhook` does not use a bearer token; it verifies
+Stripe's signature. No previously unauthenticated privileged routes were found;
+all authenticated routes now reject deleted accounts' otherwise-valid tokens.
+
 ## Requirements
 
 | Tool | Version | Notes |
@@ -80,6 +99,23 @@ as separate events in alerts.
 On shutdown, the backend flushes Application Insights and waits for queued
 console logs before exiting.
 
+### Admin audit events
+
+Admin-only service actions emit structured `admin_audit` events for successes,
+denials and failures, including admin-only reads. Events contain the action,
+outcome, actor ID and target ID when known, timestamp and correlation ID; they
+never include request bodies, passwords or error details. Failed HTTP requests
+reaching an audited route are recorded when identifiable as admin-only.
+Malformed JSON rejected before routing is not audited.
+For customer updates, an unauthenticated request or an invalid target ID cannot
+be distinguished from a self-service attempt and is not classified as an admin
+event. Customer self-service actions are never audit logged, even for admins.
+
+Audit events go to the console and, when configured, Application Insights.
+They are emitted regardless of `LOG_LEVEL`; configure external collection and
+retention as needed, since application logs are not a transactional audit store.
+The existing general HTTP request log is separate from admin audit events.
+
 ## Customer, product, and order IDs
 
 Customer records use `customerID` and product records use `productID`, including
@@ -133,8 +169,7 @@ All deductions, order creation and basket clearing commit or roll back together.
 Serialization conflicts return `409 Conflict` asking the client to retry checkout.
 
 All `/orders` routes require a Bearer token. `GET /orders` lists only the signed-in
-customer's orders. `GET /orders/customer/:customerID` returns `403` for another
-customer ID. Reading, updating or deleting an individual order is scoped to the
+customer's orders. Reading, updating or deleting an individual order is scoped to the
 token customer ID and returns `404` when that customer does not own it.
 Ownership cannot be changed through order updates.
 

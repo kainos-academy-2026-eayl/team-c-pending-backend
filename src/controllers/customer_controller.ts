@@ -2,9 +2,12 @@ import { type Request, type Response, Router } from 'express';
 import { z } from 'zod';
 import type { Customer } from '../generated/prisma/browser';
 import { Prisma } from '../generated/prisma/client';
-import { requireAdmin } from '../middleware/require_admin';
+import { auditRequest } from '../lib/audit';
+import {
+  authorizationErrorHandler,
+  requireAuthentication,
+} from '../middleware/authentication';
 import { CustomerHasActiveStripeCheckoutError } from '../prisma_repo/customer_repository';
-import prisma from '../prismaClient';
 import type { CustomerService } from '../services/customer_service';
 
 const customerIDParamsSchema = z.object({
@@ -36,7 +39,7 @@ export class CustomerController {
   constructor(private customerService: CustomerService) {}
 
   async getAll(res: Response): Promise<void> {
-    const customers = await this.customerService.findAll();
+    const customers = await this.customerService.findAll(res.locals.customerID);
     res.json(customers.map(customerDetails));
   }
 
@@ -48,7 +51,10 @@ export class CustomerController {
     }
 
     try {
-      await this.customerService.delete(result.data.customerID);
+      await this.customerService.delete(
+        result.data.customerID,
+        res.locals.customerID,
+      );
       res.sendStatus(204);
     } catch (error) {
       if (error instanceof CustomerHasActiveStripeCheckoutError) {
@@ -73,7 +79,10 @@ export class CustomerController {
 
   async create(req: Request, res: Response): Promise<void> {
     const { firstName, lastName, email, password } = req.body;
-    await this.customerService.create({ firstName, lastName, email, password });
+    await this.customerService.createForAdmin(
+      { firstName, lastName, email, password },
+      res.locals.customerID,
+    );
     res.json('All okay');
   }
 
@@ -99,12 +108,9 @@ export class CustomerController {
     const customer = await this.customerService.update(
       idResult.data.customerID,
       dataResult.data,
+      res.locals.customerID,
     );
     res.json(customerDetails(customer));
-  }
-
-  findByEmail(email: string): Promise<Customer | null> {
-    return prisma.customer.findUnique({ where: { email } });
   }
 }
 
@@ -112,11 +118,31 @@ export function createCustomerRouter(customerService: CustomerService): Router {
   const router = Router();
   const controller = new CustomerController(customerService);
 
-  router.use(requireAdmin);
-  router.get('/', (_req, res) => controller.getAll(res));
-  router.post('/', (req, res) => controller.create(req, res));
-  router.patch('/:customerID', (req, res) => controller.update(req, res));
-  router.delete('/:customerID', (req, res) => controller.delete(req, res));
+  router.get(
+    '/',
+    auditRequest('customer.list'),
+    requireAuthentication,
+    (_req, res) => controller.getAll(res),
+  );
+  router.post(
+    '/',
+    auditRequest('customer.create'),
+    requireAuthentication,
+    (req, res) => controller.create(req, res),
+  );
+  router.patch(
+    '/:customerID',
+    auditRequest('customer.update', 'customerID', true),
+    requireAuthentication,
+    (req, res) => controller.update(req, res),
+  );
+  router.delete(
+    '/:customerID',
+    auditRequest('customer.delete', 'customerID'),
+    requireAuthentication,
+    (req, res) => controller.delete(req, res),
+  );
+  router.use(authorizationErrorHandler);
 
   return router;
 }

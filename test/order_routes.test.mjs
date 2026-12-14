@@ -3,6 +3,7 @@ import express from 'express';
 import { expect, test, vi } from 'vitest';
 import { createOrderRouter } from '../src/controllers/order_controller.ts';
 import { Prisma } from '../src/generated/prisma/client.ts';
+import { AuthorizationError } from '../src/services/authorization_service.ts';
 import {
   OrderBasketEmptyError,
   OrderInsufficientStockError,
@@ -108,7 +109,12 @@ test.each([
       { orderID: 2, customerID: 7 },
       { orderID: 1, customerID: 42 },
     ];
-    const service = { findAllForAdmin: vi.fn().mockResolvedValue(orders) };
+    const service = {
+      findAllForAdmin: vi.fn(async (id) => {
+        if (id === 2) throw new AuthorizationError();
+        return orders;
+      }),
+    };
     await withServer(
       service,
       async (url) => {
@@ -120,13 +126,19 @@ test.each([
         expect(response.status).toBe(status);
         if (status === 200) {
           expect(await response.json()).toEqual(orders);
-          expect(service.findAllForAdmin).toHaveBeenCalledExactlyOnceWith();
-        } else {
+          expect(service.findAllForAdmin).toHaveBeenCalledExactlyOnceWith(1);
+        } else if (status === 401) {
           expect(service.findAllForAdmin).not.toHaveBeenCalled();
+        } else {
+          expect(service.findAllForAdmin).toHaveBeenCalledExactlyOnceWith(2);
         }
       },
       {
-        getCustomerDetailsFromToken: vi.fn().mockResolvedValue(customer),
+        getCustomerIDFromToken: vi
+          .fn()
+          .mockResolvedValue(
+            !customer ? null : customer.role === 'customer' ? 2 : 1,
+          ),
       },
     );
   },
@@ -182,10 +194,10 @@ test('order routes expose CRUD operations through the service', async () => {
     });
     expect(createResponse.status).toBe(201);
     expect(await createResponse.json()).toEqual(order);
-    expect(orderService.createOrder).toHaveBeenCalledExactlyOnceWith({
-      type: 'delivery',
-      customerID: 42,
-    });
+    expect(orderService.createOrder).toHaveBeenCalledExactlyOnceWith(
+      { type: 'delivery' },
+      42,
+    );
 
     const updateData = { status: 'processing' };
     const updateResponse = await fetch(`${url}/orders/1`, {
@@ -343,10 +355,10 @@ test('order route returns a conflict for insufficient stock', async () => {
       error: 'Insufficient stock',
       productIDs: [7],
     });
-    expect(service.createOrder).toHaveBeenCalledExactlyOnceWith({
-      customerID: 42,
-      type: 'delivery',
-    });
+    expect(service.createOrder).toHaveBeenCalledExactlyOnceWith(
+      { type: 'delivery' },
+      42,
+    );
   });
 });
 
@@ -462,10 +474,10 @@ test('POST uses token identity and ignores client-supplied items and customerID'
     });
     expect(response.status).toBe(201);
     expect(await response.json()).toEqual(order);
-    expect(service.createOrder).toHaveBeenCalledExactlyOnceWith({
-      customerID: 42,
-      type: 'delivery',
-    });
+    expect(service.createOrder).toHaveBeenCalledExactlyOnceWith(
+      { type: 'delivery' },
+      42,
+    );
   });
 });
 

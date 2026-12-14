@@ -1,6 +1,7 @@
 import { once } from 'node:events';
 import { expect, test, vi } from 'vitest';
 import { createApp } from '../src/app.ts';
+import logger from '../src/lib/logger.ts';
 
 vi.mock('../src/prisma_repo/product_repository.ts', () => ({
   ProductRepository: class {
@@ -46,6 +47,38 @@ test('createApp mounts the product router at /products', async () => {
     await new Promise((resolve, reject) => {
       server.close((error) => (error ? reject(error) : resolve()));
     });
+  }
+});
+
+test('malformed JSON is not audited while denied admin requests are', async () => {
+  const audit = vi.spyOn(logger, 'audit').mockImplementation(() => {});
+  const app = createApp();
+  const server = app.listen(0, '127.0.0.1');
+  try {
+    await once(server, 'listening');
+    const url = `http://127.0.0.1:${server.address().port}`;
+    const malformed = await fetch(`${url}/products`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{',
+    });
+    expect(malformed.status).toBe(400);
+    expect((await fetch(`${url}/orders/admin`)).status).toBe(401);
+    expect(audit.mock.calls.map(([, event]) => event)).toEqual([
+      {
+        eventType: 'admin_audit',
+        action: 'order.list',
+        actorID: undefined,
+        targetID: undefined,
+        outcome: 'denied',
+        statusCode: 401,
+      },
+    ]);
+  } finally {
+    await new Promise((resolve, reject) =>
+      server.close((error) => (error ? reject(error) : resolve())),
+    );
+    audit.mockRestore();
   }
 });
 

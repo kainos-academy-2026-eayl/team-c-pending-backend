@@ -8,7 +8,10 @@ import {
   ProductRepository,
   ProductVisibilityBlockedError,
 } from '../src/prisma_repo/product_repository.ts';
+import { AuthorizationError } from '../src/services/authorization_service.ts';
 import { ProductService } from '../src/services/product_service.ts';
+
+const authorization = { requireAdmin: vi.fn() };
 
 const prismaMock = vi.hoisted(() => ({
   product: {
@@ -43,7 +46,9 @@ async function withServer(productService, run, locals = {}) {
       if (token === 'non-admin-token') return { role: 'customer' };
       return { role: 'admin' };
     }),
-    getCustomerIDFromToken: vi.fn().mockResolvedValue(null),
+    getCustomerIDFromToken: vi.fn(async (token) =>
+      token === 'non-admin-token' ? 2 : 1,
+    ),
   };
   app.locals.basketService = {};
   Object.assign(app.locals, locals);
@@ -266,7 +271,7 @@ test.each([true, false])(
       });
       expect(response.status).toBe(200);
       expect(await response.json()).toEqual({ productID: 1, hide });
-      expect(service.update).toHaveBeenCalledExactlyOnceWith(1, { hide });
+      expect(service.update).toHaveBeenCalledExactlyOnceWith(1, { hide }, 1);
     });
   },
 );
@@ -288,8 +293,12 @@ test('hiding blocks when a checkout is processing and settles earlier expired se
       ]);
     }),
   };
-  const service = new ProductService(repository, checkoutService);
-  await expect(service.update(1, { hide: true })).rejects.toThrow(
+  const service = new ProductService(
+    repository,
+    checkoutService,
+    authorization,
+  );
+  await expect(service.update(1, { hide: true }, 1)).rejects.toThrow(
     'payment is processing',
   );
   expect(checkoutService.settleExpiredSession).toHaveBeenCalledExactlyOnceWith(
@@ -308,7 +317,11 @@ test('hiding refuses a creating checkout without calling Stripe', async () => {
     }),
   };
   await expect(
-    new ProductService(repository, checkoutService).update(1, { hide: true }),
+    new ProductService(repository, checkoutService, authorization).update(
+      1,
+      { hide: true },
+      1,
+    ),
   ).rejects.toThrow('checkout is being prepared');
   expect(checkoutService.expireForProduct).not.toHaveBeenCalled();
 });
@@ -345,7 +358,11 @@ test('hiding leaves paid checkouts alone', async () => {
     }),
   };
   await expect(
-    new ProductService(repository, checkoutService).update(1, { hide: true }),
+    new ProductService(repository, checkoutService, authorization).update(
+      1,
+      { hide: true },
+      1,
+    ),
   ).resolves.toEqual({ productID: 1, hide: true });
   expect(checkoutService.settleExpiredSession).not.toHaveBeenCalled();
 });
@@ -403,7 +420,10 @@ test.each([
 ])(
   '%s %s rejects unauthorized visibility access',
   async (method, path, token, status) => {
-    const service = { update: vi.fn(), findAllForAdmin: vi.fn() };
+    const service = {
+      update: vi.fn().mockRejectedValue(new AuthorizationError()),
+      findAllForAdmin: vi.fn().mockRejectedValue(new AuthorizationError()),
+    };
     await withServer(service, async (url) => {
       const response = await fetch(`${url}${path}`, {
         method,
@@ -414,8 +434,18 @@ test.each([
         ...(method === 'PATCH' ? { body: JSON.stringify({ hide: true }) } : {}),
       });
       expect(response.status).toBe(status);
-      expect(service.update).not.toHaveBeenCalled();
-      expect(service.findAllForAdmin).not.toHaveBeenCalled();
+      if (!token) {
+        expect(service.update).not.toHaveBeenCalled();
+        expect(service.findAllForAdmin).not.toHaveBeenCalled();
+      } else if (method === 'GET') {
+        expect(service.findAllForAdmin).toHaveBeenCalledExactlyOnceWith(2);
+      } else {
+        expect(service.update).toHaveBeenCalledExactlyOnceWith(
+          1,
+          { hide: true },
+          2,
+        );
+      }
     });
   },
 );
@@ -598,12 +628,14 @@ test('POST /products/7/reviews creates a review with its message', async () => {
       expect(response.status).toBe(200);
       expect(await response.text()).toBe('');
       expect(getCustomerIDFromToken).toHaveBeenCalledExactlyOnceWith('valid');
-      expect(create).toHaveBeenCalledExactlyOnceWith({
-        productID: 7,
-        customerID: 12,
-        rating: 4,
-        comment: 'Great lamp',
-      });
+      expect(create).toHaveBeenCalledExactlyOnceWith(
+        {
+          productID: 7,
+          rating: 4,
+          comment: 'Great lamp',
+        },
+        12,
+      );
     },
     {
       loginService: { getCustomerIDFromToken },
@@ -628,12 +660,14 @@ test('POST /products/7/reviews defaults an omitted message to null', async () =>
       });
 
       expect(response.status).toBe(200);
-      expect(create).toHaveBeenCalledExactlyOnceWith({
-        productID: 7,
-        customerID: 12,
-        rating: 5,
-        comment: null,
-      });
+      expect(create).toHaveBeenCalledExactlyOnceWith(
+        {
+          productID: 7,
+          rating: 5,
+          comment: null,
+        },
+        12,
+      );
     },
     {
       loginService: { getCustomerIDFromToken: vi.fn().mockResolvedValue(12) },
@@ -667,7 +701,7 @@ test('POST /products forwards product data to the service', async () => {
 
     expect(response.status).toBe(200);
     expect(await response.json()).toBe('All okay');
-    expect(service.create).toHaveBeenCalledExactlyOnceWith(data);
+    expect(service.create).toHaveBeenCalledExactlyOnceWith(data, 1);
   });
 });
 
@@ -689,10 +723,13 @@ test('POST /products defaults an omitted image to null', async () => {
     });
 
     expect(response.status).toBe(200);
-    expect(service.create).toHaveBeenCalledExactlyOnceWith({
-      ...data,
-      image: null,
-    });
+    expect(service.create).toHaveBeenCalledExactlyOnceWith(
+      {
+        ...data,
+        image: null,
+      },
+      1,
+    );
   });
 });
 
@@ -721,7 +758,7 @@ test('PATCH /products/:productID updates product details', async () => {
 
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ productID: 1, ...changes });
-    expect(service.update).toHaveBeenCalledExactlyOnceWith(1, changes);
+    expect(service.update).toHaveBeenCalledExactlyOnceWith(1, changes, 1);
   });
 });
 
@@ -787,16 +824,22 @@ test.each([
 );
 
 test('POST /products rejects users without admin access', async () => {
-  const service = { create: vi.fn() };
+  const service = {
+    create: vi.fn().mockRejectedValue(new AuthorizationError()),
+  };
 
   await withServer(service, async (url) => {
     const response = await fetch(`${url}/products`, {
       method: 'POST',
-      headers: { Authorization: 'Bearer non-admin-token' },
+      headers: {
+        Authorization: 'Bearer non-admin-token',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(validProductData()),
     });
 
     expect(response.status).toBe(403);
-    expect(service.create).not.toHaveBeenCalled();
+    expect(service.create).toHaveBeenCalledOnce();
   });
 });
 
@@ -825,7 +868,11 @@ test('hiding clears all matching baskets without restoring them on show', async 
       return [];
     return [{ ...product }];
   });
-  const service = new ProductService(new ProductRepository());
+  const service = new ProductService(
+    new ProductRepository(),
+    undefined,
+    authorization,
+  );
   prisma.$transaction.mockImplementation((callback) => callback(prisma));
 
   try {

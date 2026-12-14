@@ -240,6 +240,43 @@ test('reports telemetry errors without stopping local logging', () => {
   report.mockRestore();
 });
 
+test('pre-service audit failures retain the request correlation ID', async () => {
+  vi.stubEnv('APPLICATIONINSIGHTS_CONNECTION_STRING', 'test-connection-string');
+  appInsightsModule.initializeApplicationInsights();
+  const { auditRequest } = await import('../src/lib/audit.ts');
+  const app = express();
+  app.use(correlationIdMiddleware);
+  app.post('/products', auditRequest('product.create'), (_req, res) =>
+    res.sendStatus(400),
+  );
+  const server = app.listen(0, '127.0.0.1');
+  try {
+    await once(server, 'listening');
+    const response = await fetch(
+      `http://127.0.0.1:${server.address().port}/products`,
+      {
+        method: 'POST',
+        headers: { 'X-Correlation-ID': 'audit-request' },
+      },
+    );
+    expect(response.status).toBe(400);
+    expect(insights.defaultClient.trackTrace).toHaveBeenCalledWith(
+      expect.objectContaining({
+        message: 'Admin action',
+        properties: expect.objectContaining({
+          action: 'product.create',
+          correlationId: 'audit-request',
+          outcome: 'failure',
+        }),
+      }),
+    );
+  } finally {
+    await new Promise((resolve, reject) =>
+      server.close((error) => (error ? reject(error) : resolve())),
+    );
+  }
+});
+
 test('flushes Application Insights after sending logs', async () => {
   vi.stubEnv('APPLICATIONINSIGHTS_CONNECTION_STRING', 'test-connection-string');
   appInsightsModule.initializeApplicationInsights();

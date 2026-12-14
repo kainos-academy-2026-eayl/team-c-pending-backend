@@ -15,9 +15,9 @@ test('order service delegates order operations to the repository', async () => {
     updateOrder: vi.fn().mockResolvedValue(order),
     delete: vi.fn().mockResolvedValue(order),
   };
-  const service = new OrderService(repository);
+  const service = new OrderService(repository, { requireAdmin: vi.fn() });
 
-  await expect(service.findAllForAdmin()).resolves.toBe(orders);
+  await expect(service.findAllForAdmin(42)).resolves.toBe(orders);
   expect(repository.findAllForAdmin).toHaveBeenCalledExactlyOnceWith();
   await expect(service.findOrdersByCustomerID(42)).resolves.toEqual(orders);
   await expect(service.findOrderByID(1, 42)).resolves.toBe(order);
@@ -25,7 +25,9 @@ test('order service delegates order operations to the repository', async () => {
     customerID: 42,
     type: 'delivery',
   };
-  await expect(service.createOrder(createData)).resolves.toBe(order);
+  await expect(service.createOrder({ type: 'delivery' }, 42)).resolves.toBe(
+    order,
+  );
   const updateData = { status: 'processing' };
   await expect(service.updateOrder(1, updateData, 42)).resolves.toBe(order);
   await expect(service.delete(1, 42)).resolves.toBe(order);

@@ -16,10 +16,14 @@ vi.mock('../src/prismaClient.ts', () => ({
 }));
 
 import { ProductController } from '../src/controllers/product_controller.ts';
+import logger from '../src/lib/logger.ts';
 import { ProductRepository } from '../src/prisma_repo/product_repository.ts';
 import prisma from '../src/prismaClient.ts';
+import { AuthorizationService } from '../src/services/authorization_service.ts';
+import OrderService from '../src/services/order_service.ts';
 import { ProductService } from '../src/services/product_service.ts';
 
+const authorization = { requireAdmin: vi.fn() };
 prisma.$transaction.mockImplementation((callback) => callback(prisma));
 
 test('product repository delegates all operations to Prisma', async () => {
@@ -89,9 +93,9 @@ test.each([true, false])(
     const product = { productID: 1, hide };
     prisma.product.update.mockResolvedValue(product);
     const repository = new ProductRepository();
-    const service = new ProductService(repository);
+    const service = new ProductService(repository, undefined, authorization);
 
-    await expect(service.update(1, { hide })).resolves.toBe(product);
+    await expect(service.update(1, { hide }, 1)).resolves.toBe(product);
     expect(prisma.product.update).toHaveBeenLastCalledWith({
       where: { productID: 1 },
       data: hide ? { hide, basketEntries: { deleteMany: {} } } : { hide },
@@ -259,10 +263,10 @@ test('product service delegates its operations to the repository', async () => {
     create: vi.fn().mockResolvedValue(product),
     getProductCategories: vi.fn().mockResolvedValue(categories),
   };
-  const service = new ProductService(repository);
+  const service = new ProductService(repository, undefined, authorization);
 
   await expect(service.findAll()).resolves.toEqual([product]);
-  await expect(service.findAllForAdmin()).resolves.toEqual([product]);
+  await expect(service.findAllForAdmin(1)).resolves.toEqual([product]);
   await expect(service.findByID(product.productID)).resolves.toBe(product);
   await expect(service.findByCategory(product.category)).resolves.toEqual([
     product,
@@ -277,7 +281,7 @@ test('product service delegates its operations to the repository', async () => {
     quantity: 8,
     image: 'https://example.com/lamp.png',
   };
-  await expect(service.create(data)).resolves.toBe(product);
+  await expect(service.create(data, 1)).resolves.toBe(product);
 
   expect(repository.findMany).toHaveBeenCalledOnce();
   expect(repository.findManyForAdmin).toHaveBeenCalledOnce();
@@ -289,4 +293,108 @@ test('product service delegates its operations to the repository', async () => {
   );
   expect(repository.getProductCategories).toHaveBeenCalledOnce();
   expect(repository.create).toHaveBeenCalledExactlyOnceWith(data);
+});
+
+test('privileged services reject non-admin and deleted users before repository access', async () => {
+  const customers = {
+    findByID: vi.fn(async (id) =>
+      id === 1 ? { role: 'Admin' } : id === 2 ? { role: 'customer' } : null,
+    ),
+  };
+  const auth = new AuthorizationService(customers);
+  const products = {
+    findManyForAdmin: vi.fn().mockResolvedValue([]),
+    create: vi.fn(),
+    update: vi.fn(),
+  };
+  const orders = { findAllForAdmin: vi.fn().mockResolvedValue([]) };
+  const productService = new ProductService(products, undefined, auth);
+  const orderService = new OrderService(orders, auth);
+
+  for (const actorID of [2, 3]) {
+    await expect(productService.findAllForAdmin(actorID)).rejects.toThrow(
+      'not authorized',
+    );
+    await expect(productService.create({}, actorID)).rejects.toThrow(
+      'not authorized',
+    );
+    await expect(
+      productService.update(1, { hide: false }, actorID),
+    ).rejects.toThrow('not authorized');
+    await expect(orderService.findAllForAdmin(actorID)).rejects.toThrow(
+      'not authorized',
+    );
+  }
+  expect(products.findManyForAdmin).not.toHaveBeenCalled();
+  expect(products.create).not.toHaveBeenCalled();
+  expect(products.update).not.toHaveBeenCalled();
+  expect(orders.findAllForAdmin).not.toHaveBeenCalled();
+  await expect(productService.findAllForAdmin(1)).resolves.toEqual([]);
+  await expect(orderService.findAllForAdmin(1)).resolves.toEqual([]);
+});
+
+test('audits privileged product and order operations, including failures', async () => {
+  const audit = vi.spyOn(logger, 'audit').mockImplementation(() => {});
+  const productRepository = {
+    findManyForAdmin: vi.fn().mockResolvedValue([]),
+    create: vi.fn().mockResolvedValue({ productID: 7 }),
+    update: vi.fn().mockRejectedValue(new Error('database details')),
+  };
+  const products = new ProductService(
+    productRepository,
+    undefined,
+    authorization,
+  );
+  const orders = new OrderService(
+    { findAllForAdmin: vi.fn().mockResolvedValue([]) },
+    authorization,
+  );
+  try {
+    await products.findAllForAdmin(1);
+    await products.create({ name: 'Private' }, 1);
+    await expect(products.update(7, { name: 'Private' }, 1)).rejects.toThrow();
+    await orders.findAllForAdmin(1);
+    expect(audit.mock.calls).toEqual([
+      [
+        'Admin action',
+        {
+          eventType: 'admin_audit',
+          action: 'product.list',
+          actorID: 1,
+          outcome: 'success',
+        },
+      ],
+      [
+        'Admin action',
+        {
+          eventType: 'admin_audit',
+          action: 'product.create',
+          actorID: 1,
+          targetID: 7,
+          outcome: 'success',
+        },
+      ],
+      [
+        'Admin action',
+        {
+          eventType: 'admin_audit',
+          action: 'product.update',
+          actorID: 1,
+          targetID: 7,
+          outcome: 'failure',
+        },
+      ],
+      [
+        'Admin action',
+        {
+          eventType: 'admin_audit',
+          action: 'order.list',
+          actorID: 1,
+          outcome: 'success',
+        },
+      ],
+    ]);
+  } finally {
+    audit.mockRestore();
+  }
 });

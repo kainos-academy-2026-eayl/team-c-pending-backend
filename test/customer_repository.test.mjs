@@ -66,43 +66,6 @@ test.each([
   },
 );
 
-test('CheckRole rejects a missing customer', async () => {
-  prisma.customer.findUnique.mockResolvedValue(null);
-
-  await expect(repository.CheckRole(customer.customerID)).rejects.toThrow(
-    'Customer not found',
-  );
-  expect(prisma.customer.findUnique).toHaveBeenCalledExactlyOnceWith({
-    where: { customerID: customer.customerID },
-  });
-});
-
-test('CheckRole rejects the customer role', async () => {
-  prisma.customer.findUnique.mockResolvedValue(customer);
-
-  await expect(repository.CheckRole(customer.customerID)).rejects.toThrow(
-    'Customers cannot perform this action',
-  );
-  expect(prisma.customer.findUnique).toHaveBeenCalledExactlyOnceWith({
-    where: { customerID: customer.customerID },
-  });
-});
-
-test.each(['admin', 'staff', 'manager'])(
-  'CheckRole returns the customer for the %s role',
-  async (role) => {
-    const allowedCustomer = { ...customer, role };
-    prisma.customer.findUnique.mockResolvedValue(allowedCustomer);
-
-    await expect(repository.CheckRole(customer.customerID)).resolves.toBe(
-      allowedCustomer,
-    );
-    expect(prisma.customer.findUnique).toHaveBeenCalledExactlyOnceWith({
-      where: { customerID: customer.customerID },
-    });
-  },
-);
-
 test('create passes all customer fields to Prisma', async () => {
   const { customerID: _customerID, ...data } = customer;
   prisma.customer.create.mockResolvedValue(customer);
@@ -203,7 +166,6 @@ test.each([
   ['findMany', 'findMany', []],
   ['findByEmail', 'findUnique', [customer.email]],
   ['findByID', 'findUnique', [customer.customerID]],
-  ['CheckRole', 'findUnique', [customer.customerID]],
   ['create', 'create', [customer]],
   ['update', 'update', [customer.customerID, { role: 'staff' }]],
   ['delete', 'delete', [customer.customerID]],
