@@ -10,10 +10,11 @@ const registrationSchema = z.object({
   email: z.email(),
   password: z
     .string()
-    .min(8).regex(/[A-Z]/, "Must include at least one uppercase letter")
-    .regex(/[a-z]/, "Must include at least one lowercase letter")
-    .regex(/[0-9]/, "Must include at least one number")
-    .regex(/[^A-Za-z0-9]/, "Must include at least one special character")
+    .min(8)
+    .regex(/[A-Z]/, 'Must include at least one uppercase letter')
+    .regex(/[a-z]/, 'Must include at least one lowercase letter')
+    .regex(/[0-9]/, 'Must include at least one number')
+    .regex(/[^A-Za-z0-9]/, 'Must include at least one special character')
     .refine((password) => Buffer.byteLength(password, 'utf8') <= 72, {
       message: 'Password must be at most 72 UTF-8 bytes',
     }),
