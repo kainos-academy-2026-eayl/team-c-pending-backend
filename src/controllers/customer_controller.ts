@@ -36,7 +36,7 @@ function customerDetails({
 
 // this basically creates a controller for customer projects and what a customer as a class should look like
 export class CustomerController {
-  constructor(private customerService: CustomerService) {}
+  constructor(private customerService: CustomerService) { }
 
   async getAll(res: Response): Promise<void> {
     const customers = await this.customerService.findAll(res.locals.customerID);
