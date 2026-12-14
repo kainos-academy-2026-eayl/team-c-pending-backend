@@ -1,14 +1,30 @@
 import type { Product } from '../generated/prisma/client';
+import { type AuditEvent, auditAdminAction } from '../lib/audit';
 import {
   type ProductRepository,
   ProductVisibilityBlockedError,
 } from '../prisma_repo/product_repository';
+import type { AuthorizationService } from './authorization_service';
 import type { StripeCheckoutService } from './stripe_checkout_service';
+
+type ProductChanges = Partial<
+  Pick<
+    Product,
+    | 'name'
+    | 'price'
+    | 'description'
+    | 'category'
+    | 'quantity'
+    | 'image'
+    | 'hide'
+  >
+>;
 
 export class ProductService {
   constructor(
     private productRepository: ProductRepository,
-    private checkoutService?: StripeCheckoutService,
+    private checkoutService: StripeCheckoutService | undefined,
+    private authorization: AuthorizationService,
   ) {}
 
   findAll(): Promise<Product[]> {
@@ -19,8 +35,15 @@ export class ProductService {
     return this.productRepository.findBestSellers();
   }
 
-  findAllForAdmin(): Promise<Product[]> {
-    return this.productRepository.findManyForAdmin();
+  async requireAdmin(actorID: number): Promise<void> {
+    await this.authorization.requireAdmin(actorID);
+  }
+
+  async findAllForAdmin(actorID: number): Promise<Product[]> {
+    return auditAdminAction({ action: 'product.list', actorID }, async () => {
+      await this.requireAdmin(actorID);
+      return this.productRepository.findManyForAdmin();
+    });
   }
 
   findByID(productID: number): Promise<Product | null> {
@@ -36,26 +59,34 @@ export class ProductService {
       Product,
       'name' | 'price' | 'description' | 'category' | 'quantity' | 'image'
     >,
+    actorID: number,
   ): Promise<Product> {
-    return this.productRepository.create({
-      ...data,
+    const event: AuditEvent = { action: 'product.create', actorID };
+    return auditAdminAction(event, async () => {
+      await this.requireAdmin(actorID);
+      const product = await this.productRepository.create({ ...data });
+      event.targetID = product.productID;
+      return product;
     });
   }
 
   async update(
     productID: number,
-    data: Partial<
-      Pick<
-        Product,
-        | 'name'
-        | 'price'
-        | 'description'
-        | 'category'
-        | 'quantity'
-        | 'image'
-        | 'hide'
-      >
-    >,
+    data: ProductChanges,
+    actorID: number,
+  ): Promise<Product> {
+    return auditAdminAction(
+      { action: 'product.update', actorID, targetID: productID },
+      async () => {
+        await this.requireAdmin(actorID);
+        return this.updateProduct(productID, data);
+      },
+    );
+  }
+
+  private async updateProduct(
+    productID: number,
+    data: ProductChanges,
   ): Promise<Product> {
     if (data.hide !== true)
       return this.productRepository.update(productID, data);

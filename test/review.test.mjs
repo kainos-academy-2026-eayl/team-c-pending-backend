@@ -60,6 +60,9 @@ test('review service delegates repository operations', async () => {
 
   await expect(service.findByProductID(7)).resolves.toBe(reviews);
   expect(repository.findByProductID).toHaveBeenCalledExactlyOnceWith(7);
-  await expect(service.create(review)).resolves.toBe(review);
+  const { customerID, ...reviewData } = review;
+  await expect(service.create(reviewData, customerID)).resolves.toBe(review);
   expect(repository.create).toHaveBeenCalledExactlyOnceWith(review);
+  await service.create({ ...reviewData, customerID: 99 }, customerID);
+  expect(repository.create).toHaveBeenLastCalledWith(review);
 });

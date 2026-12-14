@@ -1,10 +1,11 @@
+import { auditAdminAction } from '../lib/audit';
 import type {
   AdminOrderWithItems,
-  CreateOrderData,
   OrderRepository,
   OrderWithItems,
   UpdateOrderData,
 } from '../prisma_repo/order_repository.ts';
+import type { AuthorizationService } from './authorization_service';
 
 export {
   OrderBasketEmptyError,
@@ -13,10 +14,16 @@ export {
 } from '../prisma_repo/order_repository';
 
 export default class OrderService {
-  constructor(private orderRepository: OrderRepository) {}
+  constructor(
+    private orderRepository: OrderRepository,
+    private authorization: AuthorizationService,
+  ) {}
 
-  findAllForAdmin(): Promise<AdminOrderWithItems[]> {
-    return this.orderRepository.findAllForAdmin();
+  async findAllForAdmin(actorID: number): Promise<AdminOrderWithItems[]> {
+    return auditAdminAction({ action: 'order.list', actorID }, async () => {
+      await this.authorization.requireAdmin(actorID);
+      return this.orderRepository.findAllForAdmin();
+    });
   }
 
   findOrdersByCustomerID(customerID: number): Promise<OrderWithItems[]> {
@@ -30,8 +37,11 @@ export default class OrderService {
     return this.orderRepository.findOrderByID(orderID, customerID);
   }
 
-  createOrder(data: CreateOrderData): Promise<OrderWithItems> {
-    return this.orderRepository.createOrder(data);
+  createOrder(
+    data: { type: string },
+    actorID: number,
+  ): Promise<OrderWithItems> {
+    return this.orderRepository.createOrder({ ...data, customerID: actorID });
   }
 
   updateOrder(

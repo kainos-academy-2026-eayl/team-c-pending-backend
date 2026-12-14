@@ -57,10 +57,21 @@ const winstonLogger = winston.createLogger({
   transports: [new winston.transports.Console()],
 });
 
+const auditLogger = winston.createLogger({
+  level: 'info',
+  format: jsonFormat,
+  defaultMeta: { service: 'team-c-pending-backend' },
+  transports: [new winston.transports.Console()],
+});
+
 export async function flushLogger(): Promise<void> {
-  const finished = once(winstonLogger, 'finish');
-  winstonLogger.end();
-  await finished;
+  await Promise.all(
+    [winstonLogger, auditLogger].map(async (instance) => {
+      const finished = once(instance, 'finish');
+      instance.end();
+      await finished;
+    }),
+  );
 
   await Promise.all(
     [process.stdout, process.stderr].map(
@@ -79,8 +90,9 @@ function writeLog(
   level: LogLevel,
   message: string,
   metadata: Record<string, unknown> = {},
+  target = winstonLogger,
 ): void {
-  if (!winstonLogger.isLevelEnabled(level)) return;
+  if (!target.isLevelEnabled(level)) return;
 
   const properties = {
     ...metadata,
@@ -88,7 +100,7 @@ function writeLog(
     correlationId: getCorrelationId(),
     level,
   };
-  winstonLogger.log({ ...properties, message });
+  target.log({ ...properties, message });
 
   if (telemetryClient) {
     try {
@@ -104,6 +116,8 @@ function writeLog(
 }
 
 export const logger = {
+  audit: (message: string, metadata?: Record<string, unknown>) =>
+    writeLog('info', message, metadata, auditLogger),
   error: (message: string, metadata?: Record<string, unknown>) =>
     writeLog('error', message, metadata),
   warn: (message: string, metadata?: Record<string, unknown>) =>

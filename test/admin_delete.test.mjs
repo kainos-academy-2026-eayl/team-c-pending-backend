@@ -4,16 +4,24 @@ import { expect, test, vi } from 'vitest';
 import { createCustomerRouter } from '../src/controllers/customer_controller.ts';
 import { createProductRouter } from '../src/controllers/product_controller.ts';
 import { Prisma } from '../src/generated/prisma/client.ts';
+import logger from '../src/lib/logger.ts';
+import { AuthorizationError } from '../src/services/authorization_service.ts';
 import { CustomerService } from '../src/services/customer_service.ts';
 
 async function withServer(run) {
-  const service = { delete: vi.fn().mockResolvedValue({}) };
+  const service = {
+    delete: vi.fn(async (_id, actorID) => {
+      if (actorID === 2) throw new AuthorizationError();
+      return {};
+    }),
+    requireAdmin: vi.fn(async (actorID) => {
+      if (actorID === 2) throw new AuthorizationError();
+    }),
+  };
   const app = express();
   app.locals.loginService = {
-    getCustomerDetailsFromToken: async (token) =>
-      token === 'expired'
-        ? null
-        : { role: token === 'customer' ? 'customer' : 'Admin' },
+    getCustomerIDFromToken: async (token) =>
+      token === 'expired' ? null : token === 'customer' ? 2 : 1,
   };
   app.locals.basketService = {};
   app.use('/customers', createCustomerRouter(service));
@@ -41,7 +49,7 @@ for (const section of ['customers']) {
       });
       expect(response.status).toBe(204);
       expect(await response.text()).toBe('');
-      expect(service.delete).toHaveBeenCalledExactlyOnceWith(3);
+      expect(service.delete).toHaveBeenCalledExactlyOnceWith(3, 1);
     });
   });
 
@@ -56,7 +64,11 @@ for (const section of ['customers']) {
         headers: token ? { Authorization: `Bearer ${token}` } : {},
       });
       expect(response.status).toBe(status);
-      expect(service.delete).not.toHaveBeenCalled();
+      if (token === 'customer') {
+        expect(service.delete).toHaveBeenCalledExactlyOnceWith(3, 2);
+      } else {
+        expect(service.delete).not.toHaveBeenCalled();
+      }
     });
   });
 
@@ -109,9 +121,48 @@ for (const section of ['customers']) {
 }
 
 test('customer service delegates deletion to its repository', async () => {
-  const repository = { delete: vi.fn().mockResolvedValue({}) };
-  await expect(new CustomerService(repository).delete(3)).resolves.toEqual({});
+  const repository = {
+    findByID: vi.fn().mockResolvedValue({ role: 'admin' }),
+    delete: vi.fn().mockResolvedValue({}),
+  };
+  await expect(new CustomerService(repository).delete(3, 1)).resolves.toEqual(
+    {},
+  );
   expect(repository.delete).toHaveBeenCalledExactlyOnceWith(3);
+});
+
+test('audits attempts to use disabled product deletion', async () => {
+  const audit = vi.spyOn(logger, 'audit').mockImplementation(() => {});
+  try {
+    await withServer(async (url) => {
+      for (const token of ['admin', 'customer']) {
+        await fetch(`${url}/products/3`, {
+          method: 'DELETE',
+          headers: { Authorization: `Bearer ${token}` },
+        });
+      }
+    });
+    expect(audit.mock.calls.map(([, event]) => event)).toEqual([
+      {
+        eventType: 'admin_audit',
+        action: 'product.delete',
+        actorID: 1,
+        targetID: 3,
+        outcome: 'failure',
+        statusCode: 405,
+      },
+      {
+        eventType: 'admin_audit',
+        action: 'product.delete',
+        actorID: 2,
+        targetID: 3,
+        outcome: 'denied',
+        statusCode: 403,
+      },
+    ]);
+  } finally {
+    audit.mockRestore();
+  }
 });
 
 test.each([

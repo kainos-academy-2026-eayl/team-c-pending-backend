@@ -1,31 +1,82 @@
 import { hash } from 'bcryptjs';
 import type { Customer } from '../generated/prisma/client';
+import { type AuditEvent, auditAdminAction } from '../lib/audit';
 import type { CustomerRepository } from '../prisma_repo/customer_repository';
+import { AuthorizationService } from './authorization_service';
 
 export class CustomerService {
-  constructor(private CustomerRepository: CustomerRepository) {}
+  private authorization: AuthorizationService;
 
-  findAll(): Promise<Customer[]> {
-    return this.CustomerRepository.findMany();
+  constructor(private CustomerRepository: CustomerRepository) {
+    this.authorization = new AuthorizationService(CustomerRepository);
   }
 
-  delete(customerID: number): Promise<Customer> {
-    return this.CustomerRepository.delete(customerID);
+  async findAll(actorID: number): Promise<Customer[]> {
+    return auditAdminAction({ action: 'customer.list', actorID }, async () => {
+      await this.authorization.requireAdmin(actorID);
+      return this.CustomerRepository.findMany();
+    });
   }
 
-  async findByID(customerID: number): Promise<Customer | null> {
-    return this.CustomerRepository.findByID(customerID);
+  async delete(customerID: number, actorID: number): Promise<Customer> {
+    return auditAdminAction(
+      { action: 'customer.delete', actorID, targetID: customerID },
+      async () => {
+        await this.authorization.requireAdmin(actorID);
+        return this.CustomerRepository.delete(customerID);
+      },
+    );
   }
 
-  update(
+  async findByID(
+    customerID: number,
+    actorID: number,
+  ): Promise<Customer | null> {
+    const operation = async () => {
+      await this.authorization.requireOwnerOrAdmin(actorID, customerID);
+      return this.CustomerRepository.findByID(customerID);
+    };
+    return actorID === customerID
+      ? operation()
+      : auditAdminAction(
+          { action: 'customer.read', actorID, targetID: customerID },
+          operation,
+        );
+  }
+
+  async update(
     customerID: number,
     data: Partial<Pick<Customer, 'firstName' | 'lastName' | 'email'>>,
+    actorID: number,
   ): Promise<Customer> {
-    return this.CustomerRepository.update(customerID, data);
+    const operation = async () => {
+      await this.authorization.requireOwnerOrAdmin(actorID, customerID);
+      return this.CustomerRepository.update(customerID, data);
+    };
+    return actorID === customerID
+      ? operation()
+      : auditAdminAction(
+          { action: 'customer.update', actorID, targetID: customerID },
+          operation,
+        );
   }
 
-  async CheckRole(customerID: number): Promise<Customer> {
-    return this.CustomerRepository.CheckRole(customerID);
+  async createForAdmin(
+    data: {
+      firstName: string;
+      lastName: string;
+      email: string;
+      password: string;
+    },
+    actorID: number,
+  ): Promise<Customer> {
+    const event: AuditEvent = { action: 'customer.create', actorID };
+    return auditAdminAction(event, async () => {
+      await this.authorization.requireAdmin(actorID);
+      const customer = await this.create(data);
+      event.targetID = customer.customerID;
+      return customer;
+    });
   }
 
   async create(data: {

@@ -260,10 +260,9 @@ describe.skipIf(!connectionString)(
         status: 'expired',
         payment_status: 'unpaid',
       });
-      await new ProductService(new ProductRepository(client), service).update(
-        productID,
-        { hide: true },
-      );
+      await new ProductService(new ProductRepository(client), service, {
+        requireAdmin: vi.fn(),
+      }).update(productID, { hide: true }, customerID);
       expect((await checkouts.find(checkout.id)).state).toBe('cancelled');
       expect(
         await client.product.findUniqueOrThrow({ where: { productID } }),
@@ -289,10 +288,9 @@ describe.skipIf(!connectionString)(
         payment_status: 'unpaid',
       });
       await expect(
-        new ProductService(new ProductRepository(client), service).update(
-          productID,
-          { hide: true },
-        ),
+        new ProductService(new ProductRepository(client), service, {
+          requireAdmin: vi.fn(),
+        }).update(productID, { hide: true }, customerID),
       ).rejects.toThrow('payment is processing');
       expect(
         (await client.product.findUniqueOrThrow({ where: { productID } })).hide,
@@ -317,7 +315,8 @@ describe.skipIf(!connectionString)(
       const hiding = new ProductService(
         new ProductRepository(client),
         service,
-      ).update(productID, { hide: true });
+        { requireAdmin: vi.fn() },
+      ).update(productID, { hide: true }, customerID);
       await started;
       const adding = new BasketRepository(client).updateQuantity(
         customerID,
