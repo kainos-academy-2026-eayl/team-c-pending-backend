@@ -153,6 +153,17 @@ Prisma query extensions inject failures to verify transaction rollback without
 SQL triggers. Without `TEST_DATABASE_URL`, these integration tests are skipped.
 Do not point it at a production database.
 
+The SQL injection login tests also use `TEST_DATABASE_URL`. Run them after
+applying the migrations as above:
+
+```sh
+npm test -- test/sql_injection_login.test.ts
+```
+
+The HTTP test checks input validation. The PostgreSQL test exercises the real
+customer lookup with SQL-like input, even when that input bypasses validation.
+It is skipped when `TEST_DATABASE_URL` is unset.
+
 ### Local Stripe test checkout
 
 Stripe Checkout is disabled by default. When enabled it accepts **test keys
