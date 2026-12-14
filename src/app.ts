@@ -57,7 +57,6 @@ export function createApp(): Express {
     process.env.JWT_SECRET ?? '',
   );
   const productRepository = new ProductRepository();
-  const productService = new ProductService(productRepository);
   const orderRepository = new OrderRepository();
   const orderService = new OrderService(orderRepository);
   const stripeEnabled = process.env.STRIPE_CHECKOUT_ENABLED === 'true';
@@ -76,16 +75,34 @@ export function createApp(): Express {
     ) {
       throw new Error('Stripe test checkout configuration is incomplete');
     }
+    if (!URL.canParse(frontendOrigin) || !URL.canParse(databaseURL)) {
+      throw new Error('Stripe test checkout URLs are invalid');
+    }
     const origin = new URL(frontendOrigin);
     const database = new URL(databaseURL);
+    const mode = process.env.STRIPE_CHECKOUT_MODE ?? 'local';
+    const local =
+      mode === 'local' &&
+      isLocalHost(origin.hostname) &&
+      isLocalHost(database.hostname);
+    const hostedDev =
+      mode === 'dev' &&
+      origin.protocol === 'https:' &&
+      !isLocalHost(origin.hostname) &&
+      database.hostname === process.env.STRIPE_DEV_DATABASE_HOST &&
+      !isLocalHost(database.hostname) &&
+      database.searchParams.getAll('sslmode').length === 1 &&
+      database.searchParams.get('sslmode') === 'verify-full';
     if (
-      !isLocalHost(origin.hostname) ||
+      (!local && !hostedDev) ||
       origin.origin !== frontendOrigin ||
-      !isLocalHost(database.hostname) ||
-      database.searchParams.has('host')
+      !['http:', 'https:'].includes(origin.protocol) ||
+      !['postgres:', 'postgresql:'].includes(database.protocol) ||
+      database.searchParams.has('host') ||
+      database.searchParams.has('hostaddr')
     ) {
       throw new Error(
-        'Stripe test checkout requires local frontend and database URLs',
+        'Stripe test checkout requires local URLs or explicit HTTPS dev configuration with a pinned database host and sslmode=verify-full',
       );
     }
     const stripe = new Stripe(key, { timeout: 30000, maxNetworkRetries: 1 });
@@ -94,6 +111,7 @@ export function createApp(): Express {
       orderRepository,
       new StripeCheckoutRepository(),
       frontendOrigin,
+      webhookSecret,
     );
     app.post(
       '/stripe/webhook',
@@ -102,6 +120,7 @@ export function createApp(): Express {
     );
     app.locals.stripeCheckoutService = checkoutService;
   }
+  const productService = new ProductService(productRepository, checkoutService);
   app.use(express.json({ limit: '100kb' }));
 
   app.locals.basketService = new BasketService(new BasketRepository(prisma));

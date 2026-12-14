@@ -3,6 +3,8 @@ import { expect, test, vi } from 'vitest';
 vi.mock('../src/prismaClient.ts', () => ({
   default: {
     orderItem: { groupBy: vi.fn() },
+    stripeCheckout: { findMany: vi.fn().mockResolvedValue([]) },
+    $transaction: vi.fn(),
     product: {
       findMany: vi.fn(),
       findUnique: vi.fn(),
@@ -17,6 +19,8 @@ import { ProductController } from '../src/controllers/product_controller.ts';
 import { ProductRepository } from '../src/prisma_repo/product_repository.ts';
 import prisma from '../src/prismaClient.ts';
 import { ProductService } from '../src/services/product_service.ts';
+
+prisma.$transaction.mockImplementation((callback) => callback(prisma));
 
 test('product repository delegates all operations to Prisma', async () => {
   const data = {
@@ -56,7 +60,7 @@ test('product repository delegates all operations to Prisma', async () => {
   });
   await expect(repository.findByID(product.productID)).resolves.toBe(product);
   expect(prisma.product.findUnique).toHaveBeenLastCalledWith({
-    where: { productID: product.productID },
+    where: { productID: product.productID, hide: false },
     include: {
       reviews: {
         include: {
@@ -108,6 +112,24 @@ test('hiding also preserves other product edits in the atomic basket removal', a
   });
 });
 
+test('hiding with active checkouts requires and invokes preparation', async () => {
+  const checkouts = [{ id: 'one', state: 'open', sessionID: 'cs_one' }];
+  const product = { productID: 1, hide: true };
+  prisma.product.update.mockResolvedValue(product);
+  prisma.stripeCheckout.findMany
+    .mockResolvedValueOnce(checkouts)
+    .mockResolvedValueOnce(checkouts);
+  const repository = new ProductRepository();
+  await expect(repository.update(1, { hide: true })).rejects.toThrow(
+    'payment is processing',
+  );
+  const prepare = vi.fn().mockResolvedValue(undefined);
+  await expect(repository.update(1, { hide: true }, prepare)).resolves.toBe(
+    product,
+  );
+  expect(prepare).toHaveBeenCalledExactlyOnceWith(checkouts);
+});
+
 test('best sellers rank by active units and restore database ranking order', async () => {
   prisma.orderItem.groupBy.mockResolvedValue([
     { productID: 9, _sum: { quantity: 20 } },
@@ -127,6 +149,7 @@ test('best sellers rank by active units and restore database ranking order', asy
     where: {
       quantity: { gt: 0 },
       itemStatus: { equals: 'active', mode: 'insensitive' },
+      product: { hide: false },
       order: {
         status: {
           notIn: ['cancelled', 'canceled', 'refunded', 'awaiting_payment'],
@@ -141,6 +164,20 @@ test('best sellers rank by active units and restore database ranking order', asy
   expect(prisma.product.findMany).toHaveBeenLastCalledWith({
     where: { productID: { in: [9, 2] } },
   });
+});
+
+test('best sellers exclude a product hidden after the ranking query', async () => {
+  prisma.orderItem.groupBy.mockResolvedValue([
+    { productID: 9 },
+    { productID: 2 },
+  ]);
+  prisma.product.findMany.mockResolvedValue([
+    { productID: 9, hide: true, price: 99 },
+    { productID: 2, hide: false, price: 4 },
+  ]);
+  await expect(new ProductRepository().findBestSellers()).resolves.toEqual([
+    { productID: 2, hide: false, price: 4 },
+  ]);
 });
 
 test('best sellers return no products when there are no qualifying orders', async () => {

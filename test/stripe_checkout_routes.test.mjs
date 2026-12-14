@@ -103,13 +103,17 @@ test('checkout routes require a valid bearer token', async () => {
 
 test('checkout creation uses the authenticated customer', async () => {
   const service = {
-    create: vi.fn().mockResolvedValue('https://checkout.stripe.com/test'),
+    create: vi.fn().mockResolvedValue({
+      url: 'https://checkout.stripe.com/test',
+      checkoutID,
+    }),
   };
   await withCheckoutServer(service, async (url) => {
     const response = await fetch(url, { method: 'POST', headers: auth });
     expect(response.status).toBe(201);
     expect(await response.json()).toEqual({
       url: 'https://checkout.stripe.com/test',
+      checkoutID,
     });
     expect(service.create).toHaveBeenCalledExactlyOnceWith(42);
   });
@@ -168,12 +172,14 @@ test.each([
 test('status and cancellation only access the authenticated customer checkout', async () => {
   const service = {
     getForCustomer: vi.fn().mockResolvedValue(null),
-    cancel: vi.fn(),
+    cancellationToken: vi.fn().mockReturnValue('test-return-token'),
+    cancel: vi.fn().mockResolvedValue('cancelled'),
   };
   await withCheckoutServer(service, async (url) => {
     for (const [path, method] of [
       ['/not-a-uuid', 'GET'],
       ['/not-a-uuid/cancel', 'POST'],
+      ['/not-a-uuid/resume', 'POST'],
     ]) {
       expect(
         (await fetch(`${url}${path}`, { method, headers: auth })).status,
@@ -193,11 +199,27 @@ test('status and cancellation only access the authenticated customer checkout', 
       ).status,
     ).toBe(404);
     expect(service.getForCustomer).toHaveBeenCalledWith(checkoutID, 42);
+    expect(
+      (
+        await fetch(`${url}/${checkoutID}/resume`, {
+          method: 'POST',
+          headers: auth,
+        })
+      ).status,
+    ).toBe(404);
     expect(service.cancel).not.toHaveBeenCalled();
 
     service.getForCustomer.mockResolvedValue({ state: 'paid', orderID: 8 });
     const status = await fetch(`${url}/${checkoutID}`, { headers: auth });
-    expect(await status.json()).toEqual({ state: 'paid', orderID: 8 });
+    expect(await status.json()).toEqual({
+      state: 'paid',
+      orderID: 8,
+      cancelToken: 'test-return-token',
+      unavailableItems: false,
+    });
+    expect(service.cancellationToken).toHaveBeenCalledExactlyOnceWith(
+      checkoutID,
+    );
     expect(
       (
         await fetch(`${url}/${checkoutID}/cancel`, {
@@ -220,3 +242,78 @@ test('status and cancellation only access the authenticated customer checkout', 
     expect(service.cancel).toHaveBeenCalledExactlyOnceWith(checkoutID, 42);
   });
 });
+
+test('cancelled checkout status reports a currently hidden item', async () => {
+  const service = {
+    getForCustomer: vi.fn().mockResolvedValue({
+      state: 'cancelled',
+      orderID: 8,
+      order: { orderItems: [{ product: { hide: true } }] },
+    }),
+    cancellationToken: vi.fn().mockReturnValue('test-return-token'),
+  };
+  await withCheckoutServer(service, async (url) => {
+    const response = await fetch(`${url}/${checkoutID}`, { headers: auth });
+    expect(await response.json()).toMatchObject({ unavailableItems: true });
+  });
+});
+
+test.each(['paid', 'processing'])(
+  'cancellation reports a raced %s payment without claiming basket restoration',
+  async (state) => {
+    const service = {
+      getForCustomer: vi.fn().mockResolvedValue({ state: 'open', orderID: 8 }),
+      cancel: vi.fn().mockResolvedValue(state),
+    };
+    await withCheckoutServer(service, async (url) => {
+      const response = await fetch(`${url}/${checkoutID}/cancel`, {
+        method: 'POST',
+        headers: auth,
+      });
+      expect(response.status).toBe(409);
+      expect(await response.json()).toMatchObject({ state });
+    });
+  },
+);
+
+test.each([
+  { url: 'https://checkout.stripe.com/test' },
+  { state: 'cancelled' },
+])(
+  'resume returns the current session outcome %j for its owner',
+  async (result) => {
+    const service = {
+      getForCustomer: vi.fn().mockResolvedValue({ state: 'open' }),
+      resume: vi.fn().mockResolvedValue(result),
+    };
+    await withCheckoutServer(service, async (url) => {
+      const response = await fetch(`${url}/${checkoutID}/resume`, {
+        method: 'POST',
+        headers: auth,
+      });
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual(result);
+      expect(service.resume).toHaveBeenCalledExactlyOnceWith(checkoutID, 42);
+    });
+  },
+);
+
+test.each([new Error('Stripe unavailable'), 'Unexpected failure'])(
+  'resume failures surface without a success response',
+  async (error) => {
+    const service = {
+      getForCustomer: vi.fn().mockResolvedValue({ state: 'open' }),
+      resume: vi.fn().mockRejectedValue(error),
+    };
+    await withCheckoutServer(service, async (url) => {
+      const response = await fetch(`${url}/${checkoutID}/resume`, {
+        method: 'POST',
+        headers: auth,
+      });
+      expect(response.status).toBe(503);
+      expect(await response.json()).toEqual({
+        error: 'Unable to resume checkout; please retry',
+      });
+    });
+  },
+);

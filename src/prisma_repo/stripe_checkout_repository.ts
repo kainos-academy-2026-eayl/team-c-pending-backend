@@ -1,4 +1,4 @@
-import type { Prisma, PrismaClient } from '../generated/prisma/client';
+import { Prisma, type PrismaClient } from '../generated/prisma/client';
 import prisma from '../prismaClient';
 
 const checkoutInclude = {
@@ -26,6 +26,18 @@ export class StripeCheckoutRepository {
     return this.client.stripeCheckout.updateMany({
       where: { id, state: 'creating', sessionID: null },
       data: { sessionID, state: 'open' },
+    });
+  }
+
+  saveCreationParams(id: string, params: Prisma.InputJsonValue) {
+    return this.client.stripeCheckout.updateMany({
+      where: {
+        id,
+        state: 'creating',
+        sessionID: null,
+        creationParams: { equals: Prisma.DbNull },
+      },
+      data: { creationParams: params },
     });
   }
 
@@ -69,10 +81,11 @@ export class StripeCheckoutRepository {
       });
       if (outcome === 'cancelled') {
         for (const item of checkout.order.orderItems) {
-          await transaction.product.update({
+          const product = await transaction.product.update({
             where: { productID: item.productID },
             data: { quantity: { increment: item.quantity } },
           });
+          if (product.hide) continue;
           await transaction.basketEntry.upsert({
             where: {
               customerID_productID: {

@@ -2,7 +2,9 @@ import { once } from 'node:events';
 import express from 'express';
 import { expect, test, vi } from 'vitest';
 import basketRouter from '../src/controllers/basket_controller.ts';
-import BasketRepository from '../src/prisma_repo/basket_repository.ts';
+import BasketRepository, {
+  BasketProductUnavailableError,
+} from '../src/prisma_repo/basket_repository.ts';
 import BasketService from '../src/services/basket_service.ts';
 
 async function withServer(loginService, basketService, run) {
@@ -11,6 +13,9 @@ async function withServer(loginService, basketService, run) {
   app.locals.loginService = loginService;
   app.locals.basketService = basketService;
   app.use('/basket', basketRouter);
+  app.use((error, _req, res, _next) => {
+    res.status(500).json({ error: error.message });
+  });
   const server = app.listen(0, '127.0.0.1');
 
   try {
@@ -22,6 +27,35 @@ async function withServer(loginService, basketService, run) {
     });
   }
 }
+
+test.each([
+  [new BasketProductUnavailableError(), 409],
+  [new Error('Database unavailable'), 500],
+])(
+  'basket update surfaces unavailable products and unexpected errors',
+  async (error, status) => {
+    const loginService = {
+      getCustomerIDFromToken: vi.fn().mockResolvedValue(7),
+    };
+    const basketService = {
+      updateQuantity: vi.fn().mockRejectedValue(error),
+      getBasket: vi.fn(),
+    };
+    await withServer(loginService, basketService, async (url) => {
+      const response = await fetch(`${url}/basket/42`, {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer valid-token',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ quantity: 1 }),
+      });
+      expect(response.status).toBe(status);
+      expect(await response.json()).toEqual({ error: error.message });
+      expect(basketService.getBasket).not.toHaveBeenCalled();
+    });
+  },
+);
 
 test('basket controller updates quantity for the authenticated customer', async () => {
   const loginService = {
@@ -217,11 +251,13 @@ test.each([
 test('basket repository upserts a positive quantity', async () => {
   const entry = { customerID: 7, productID: 42, quantity: 3 };
   const prisma = {
+    $queryRaw: vi.fn().mockResolvedValue([{ hide: false }]),
     basketEntry: {
       delete: vi.fn(),
       upsert: vi.fn().mockResolvedValue(entry),
     },
   };
+  prisma.$transaction = vi.fn((callback) => callback(prisma));
   const repository = new BasketRepository(prisma);
 
   await expect(repository.updateQuantity(7, 42, 3)).resolves.toBe(entry);
@@ -232,6 +268,23 @@ test('basket repository upserts a positive quantity', async () => {
   });
   expect(prisma.basketEntry.delete).not.toHaveBeenCalled();
 });
+
+test.each([[[]], [[{ hide: true }]]])(
+  'basket rejects unavailable products',
+  async (products) => {
+    const transaction = {
+      $queryRaw: vi.fn().mockResolvedValue(products),
+      basketEntry: { upsert: vi.fn() },
+    };
+    const repository = new BasketRepository({
+      $transaction: (callback) => callback(transaction),
+    });
+    await expect(repository.updateQuantity(7, 42, 3)).rejects.toThrow(
+      'no longer available',
+    );
+    expect(transaction.basketEntry.upsert).not.toHaveBeenCalled();
+  },
+);
 
 test.each([0, -1])(
   'basket repository deletes an entry when quantity is %i',

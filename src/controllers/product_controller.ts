@@ -3,6 +3,7 @@ import { z } from 'zod';
 import type { Product } from '../generated/prisma/browser';
 import { Prisma } from '../generated/prisma/client';
 import { requireAdmin } from '../middleware/require_admin';
+import { ProductVisibilityBlockedError } from '../prisma_repo/product_repository';
 import prisma from '../prismaClient';
 import type { ProductService } from '../services/product_service';
 
@@ -58,7 +59,7 @@ export class ProductController {
     }
 
     const product = await this.productService.findByID(result.data.productID);
-    if (!product) {
+    if (!product || product.hide) {
       res.status(404).json({ error: 'Product not found' });
       return;
     }
@@ -141,7 +142,7 @@ export class ProductController {
     }
 
     const product = await this.productService.findByID(result.data.productID);
-    const stockAmount = product ? product.quantity : 0;
+    const stockAmount = product && !product.hide ? product.quantity : 0;
     res.json({ inStock: stockAmount > 0 });
   }
 
@@ -192,6 +193,10 @@ export class ProductController {
       );
       res.json(product);
     } catch (error) {
+      if (error instanceof ProductVisibilityBlockedError) {
+        res.status(409).json({ error: error.message });
+        return;
+      }
       if (
         error instanceof Prisma.PrismaClientKnownRequestError &&
         error.code === 'P2025'

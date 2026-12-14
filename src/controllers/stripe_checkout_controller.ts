@@ -62,8 +62,8 @@ export function createStripeCheckoutRouter(
 
   router.post('/', async (_req, res) => {
     try {
-      const url = await service.create(res.locals.customerID);
-      res.status(201).json({ url });
+      const checkout = await service.create(res.locals.customerID);
+      res.status(201).json(checkout);
     } catch (error) {
       if (error instanceof OrderBasketEmptyError) {
         res.status(400).json({ error: error.message });
@@ -104,7 +104,14 @@ export function createStripeCheckoutRouter(
       res.status(404).json({ error: 'Checkout not found' });
       return;
     }
-    res.json({ state: checkout.state, orderID: checkout.orderID });
+    res.json({
+      state: checkout.state,
+      orderID: checkout.orderID,
+      cancelToken: service.cancellationToken(id.data),
+      unavailableItems:
+        checkout.state === 'cancelled' &&
+        checkout.order.orderItems.some(({ product }) => product.hide),
+    });
   });
 
   router.post('/:id/cancel', async (req, res) => {
@@ -127,8 +134,40 @@ export function createStripeCheckoutRouter(
         .json({ error: 'This checkout can no longer be cancelled' });
       return;
     }
-    await service.cancel(id.data, res.locals.customerID);
+    const state = await service.cancel(id.data, res.locals.customerID);
+    if (state !== 'cancelled') {
+      res
+        .status(409)
+        .json({ error: 'Payment is already complete or processing', state });
+      return;
+    }
     res.sendStatus(204);
+  });
+
+  router.post('/:id/resume', async (req, res) => {
+    const id = checkoutID.safeParse(req.params.id);
+    if (!id.success) {
+      res.status(400).json({ error: 'Invalid checkout ID' });
+      return;
+    }
+    const checkout = await service.getForCustomer(
+      id.data,
+      res.locals.customerID,
+    );
+    if (!checkout) {
+      res.status(404).json({ error: 'Checkout not found' });
+      return;
+    }
+    try {
+      res.json(await service.resume(id.data, res.locals.customerID));
+    } catch (error) {
+      logger.error('Failed to resume Stripe checkout', {
+        error: error instanceof Error ? error.message : String(error),
+      });
+      res
+        .status(503)
+        .json({ error: 'Unable to resume checkout; please retry' });
+    }
   });
   return router;
 }

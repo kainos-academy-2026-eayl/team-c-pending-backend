@@ -6,6 +6,7 @@ import {
 import prisma from '../prismaClient';
 
 const orderInclude = {
+  stripeCheckout: { select: { id: true, state: true } },
   orderItems: {
     include: {
       product: true,
@@ -100,7 +101,7 @@ export class OrderRepository {
         ];
         const products = await transaction.product.findMany({
           where: { productID: { in: requestedProductIDs } },
-          select: { productID: true, price: true, quantity: true },
+          select: { productID: true, price: true, quantity: true, hide: true },
         });
         const productsByID = new Map(
           products.map((product) => [product.productID, product]),
@@ -119,6 +120,9 @@ export class OrderRepository {
           if (product?.price === undefined) {
             throw new OrderProductsNotFoundError([productID]);
           }
+          if (product.hide) {
+            throw new OrderInsufficientStockError([productID]);
+          }
 
           const totalQuantity =
             (requestedQuantities.get(productID) ?? 0) + quantity;
@@ -134,7 +138,7 @@ export class OrderRepository {
           ([firstID], [secondID]) => firstID - secondID,
         )) {
           const result = await transaction.product.updateMany({
-            where: { productID, quantity: { gte: quantity } },
+            where: { productID, hide: false, quantity: { gte: quantity } },
             data: { quantity: { decrement: quantity } },
           });
           if (result.count !== 1) {

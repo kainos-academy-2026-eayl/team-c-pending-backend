@@ -4,7 +4,10 @@ import express from 'express';
 import { expect, test, vi } from 'vitest';
 import { createProductRouter } from '../src/controllers/product_controller.ts';
 import { Prisma } from '../src/generated/prisma/client.ts';
-import { ProductRepository } from '../src/prisma_repo/product_repository.ts';
+import {
+  ProductRepository,
+  ProductVisibilityBlockedError,
+} from '../src/prisma_repo/product_repository.ts';
 import { ProductService } from '../src/services/product_service.ts';
 
 const prismaMock = vi.hoisted(() => ({
@@ -13,6 +16,8 @@ const prismaMock = vi.hoisted(() => ({
     findUnique: vi.fn(),
     update: vi.fn(),
   },
+  stripeCheckout: { findMany: vi.fn().mockResolvedValue([]) },
+  $transaction: vi.fn(),
 }));
 
 vi.mock('../src/prismaClient.ts', () => ({ default: prismaMock }));
@@ -134,6 +139,23 @@ test.each([
   });
 });
 
+test('public product and stock lookups do not reveal hidden products', async () => {
+  const service = {
+    findByID: vi.fn().mockResolvedValue({
+      productID: 8,
+      ...validProductData(),
+      hide: true,
+    }),
+  };
+  await withServer(service, async (url) => {
+    const product = await fetch(`${url}/products/8`);
+    expect(product.status).toBe(404);
+    expect(await product.json()).toEqual({ error: 'Product not found' });
+    const stock = await fetch(`${url}/products/8/in-stock`);
+    expect(await stock.json()).toEqual({ inStock: false });
+  });
+});
+
 test.each(['0', '-1', 'invalid', '1.5'])(
   'GET /products/%s rejects invalid IDs',
   async (id) => {
@@ -248,6 +270,85 @@ test.each([true, false])(
     });
   },
 );
+
+test('hiding blocks when a checkout is processing and settles earlier expired sessions', async () => {
+  const expired = { id: 'cs_expired' };
+  const checkoutService = {
+    expireForProduct: vi
+      .fn()
+      .mockResolvedValueOnce(expired)
+      .mockResolvedValueOnce('processing'),
+    settleExpiredSession: vi.fn(),
+  };
+  const repository = {
+    update: vi.fn(async (_id, _data, prepareHide) => {
+      await prepareHide([
+        { id: 'one', state: 'open', sessionID: 'cs_one' },
+        { id: 'two', state: 'open', sessionID: 'cs_two' },
+      ]);
+    }),
+  };
+  const service = new ProductService(repository, checkoutService);
+  await expect(service.update(1, { hide: true })).rejects.toThrow(
+    'payment is processing',
+  );
+  expect(checkoutService.settleExpiredSession).toHaveBeenCalledExactlyOnceWith(
+    expired,
+  );
+});
+
+test('hiding refuses a creating checkout without calling Stripe', async () => {
+  const checkoutService = {
+    expireForProduct: vi.fn(),
+    settleExpiredSession: vi.fn(),
+  };
+  const repository = {
+    update: vi.fn(async (_id, _data, prepareHide) => {
+      await prepareHide([{ id: 'one', state: 'creating', sessionID: null }]);
+    }),
+  };
+  await expect(
+    new ProductService(repository, checkoutService).update(1, { hide: true }),
+  ).rejects.toThrow('checkout is being prepared');
+  expect(checkoutService.expireForProduct).not.toHaveBeenCalled();
+});
+
+test('hiding returns a conflict when checkout processing blocks visibility', async () => {
+  const service = {
+    update: vi.fn().mockRejectedValue(new ProductVisibilityBlockedError()),
+  };
+  await withServer(service, async (url) => {
+    const response = await fetch(`${url}/products/1`, {
+      method: 'PATCH',
+      headers: {
+        Authorization: 'Bearer admin-token',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ hide: true }),
+    });
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({
+      error: expect.stringContaining('payment is processing'),
+    });
+  });
+});
+
+test('hiding leaves paid checkouts alone', async () => {
+  const checkoutService = {
+    expireForProduct: vi.fn().mockResolvedValue('paid'),
+    settleExpiredSession: vi.fn(),
+  };
+  const repository = {
+    update: vi.fn(async (_id, _data, prepareHide) => {
+      await prepareHide([{ id: 'one', state: 'open', sessionID: 'cs_one' }]);
+      return { productID: 1, hide: true };
+    }),
+  };
+  await expect(
+    new ProductService(repository, checkoutService).update(1, { hide: true }),
+  ).resolves.toEqual({ productID: 1, hide: true });
+  expect(checkoutService.settleExpiredSession).not.toHaveBeenCalled();
+});
 
 test.each([{}, { hide: 'true' }, { hide: 1 }, { hide: null }])(
   'PATCH /products/:productID rejects invalid visibility data %j',
@@ -725,6 +826,7 @@ test('hiding clears all matching baskets without restoring them on show', async 
     return [{ ...product }];
   });
   const service = new ProductService(new ProductRepository());
+  prisma.$transaction.mockImplementation((callback) => callback(prisma));
 
   try {
     await withServer(service, async (url) => {
