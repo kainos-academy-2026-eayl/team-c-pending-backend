@@ -34,6 +34,10 @@ these routes. `POST /stripe/webhook` does not use a bearer token; it verifies
 Stripe's signature. No previously unauthenticated privileged routes were found;
 all authenticated routes now reject deleted accounts' otherwise-valid tokens.
 
+`POST /register` returns the same HTTP 202 response for valid requests whether
+the email is new or already registered. It does not issue a token; users sign in
+separately. Email uniqueness remains enforced by the database.
+
 ## Requirements
 
 | Tool | Version | Notes |
@@ -119,7 +123,7 @@ The existing general HTTP request log is separate from admin audit events.
 ## Customer, product, and order IDs
 
 Customer records use `customerID` and product records use `productID`, including
-API responses from `/customers`, `/register`, `/products`, and
+API responses from `/customers`, `/products`, and
 `/products/category`. Clients must use these fields instead of `id`. JWT subjects
 still contain the numeric customer ID as a string.
 
