@@ -5,13 +5,13 @@ WORKDIR /app
 
 # Trust an optional company CA without disabling TLS verification.
 RUN --mount=type=secret,id=corporate_ca \
-    if [ -s /run/secrets/corporate_ca ]; then \
-      mkdir -p /usr/local/share/ca-certificates; \
-      awk '/-----BEGIN CERTIFICATE-----/ { n++ } n { print > ("/usr/local/share/ca-certificates/corporate-" n ".crt") }' /run/secrets/corporate_ca; \
-      cat /run/secrets/corporate_ca >> /etc/ssl/certs/ca-certificates.crt; \
-    fi \
-    && apk add --no-cache ca-certificates dumb-init openssl \
-    && update-ca-certificates
+  if [ -s /run/secrets/corporate_ca ]; then \
+  mkdir -p /usr/local/share/ca-certificates; \
+  awk '/-----BEGIN CERTIFICATE-----/ { n++ } n { print > ("/usr/local/share/ca-certificates/corporate-" n ".crt") }' /run/secrets/corporate_ca; \
+  cat /run/secrets/corporate_ca >> /etc/ssl/certs/ca-certificates.crt; \
+  fi \
+  && apk add --no-cache ca-certificates dumb-init openssl \
+  && update-ca-certificates
 
 ENV NODE_EXTRA_CA_CERTS=/etc/ssl/certs/ca-certificates.crt
 
@@ -19,14 +19,13 @@ FROM base AS builder
 
 COPY package*.json .npmrc ./
 
-# Run generation explicitly once the Prisma schema is available.
 RUN npm ci --ignore-scripts && npm rebuild esbuild
 
 COPY . .
 
 RUN npx prisma generate --config prisma7.config.ts \
-    && npm run build \
-    && npm prune --omit=dev --ignore-scripts
+  && npm run build \
+  && npm prune --omit=dev --ignore-scripts
 
 FROM base AS production
 
@@ -35,6 +34,9 @@ ENV NODE_ENV=production PORT=3000
 COPY --from=builder /app/package*.json ./
 COPY --from=builder /app/node_modules ./node_modules
 COPY --from=builder /app/dist ./dist
+
+COPY --from=builder /app/prisma ./prisma
+COPY --from=builder /app/prisma7.config.ts ./prisma7.config.ts
 
 USER node
 
@@ -45,4 +47,5 @@ HEALTHCHECK --interval=30s --timeout=3s --start-period=40s --retries=3 \
 
 ENTRYPOINT ["dumb-init", "--"]
 
-CMD ["node", "dist/index.js"]
+# Run migrations before starting the backend
+CMD ["sh", "-c", "./node_modules/.bin/prisma migrate deploy --config prisma7.config.ts && exec node dist/index.js"]
