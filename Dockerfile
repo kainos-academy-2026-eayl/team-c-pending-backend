@@ -15,6 +15,8 @@ RUN --mount=type=secret,id=corporate_ca \
 
 ENV NODE_EXTRA_CA_CERTS=/etc/ssl/certs/ca-certificates.crt
 
+FROM base AS builder
+
 COPY package*.json .npmrc ./
 
 RUN npm ci --ignore-scripts && npm rebuild esbuild
