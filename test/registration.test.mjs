@@ -51,7 +51,18 @@ test('registration rejects invalid request bodies', async () => {
   });
 });
 
-test('registration creates a customer and returns an access token', async () => {
+test('registration does not expose an email availability endpoint', async () => {
+  await withRegistrationServer({}, async (url) => {
+    const response = await fetch(`${url}/register/email`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'test@example.com' }),
+    });
+    expect(response.status).toBe(404);
+  });
+});
+
+test('registration creates a customer without returning an access token', async () => {
   const customerService = {
     create: vi.fn().mockResolvedValue({
       customerID: 1,
@@ -74,15 +85,10 @@ test('registration creates a customer and returns an access token', async () => 
       }),
     });
 
-    expect(response.status).toBe(201);
+    expect(response.status).toBe(202);
+    expect(response.headers.get('cache-control')).toBe('no-store');
     expect(await response.json()).toEqual({
-      customerID: 1,
-      firstName: 'Test',
-      lastName: 'Customer',
-      email: 'test@example.com',
-      accessToken: 'signed-token',
-      tokenType: 'Bearer',
-      expiresIn: 3600,
+      message: 'If registration can be completed, you can sign in.',
     });
     expect(customerService.create).toHaveBeenCalledExactlyOnceWith({
       firstName: 'Test',
@@ -93,37 +99,54 @@ test('registration creates a customer and returns an access token', async () => 
   });
 });
 
-test('registration returns conflict when the email is already registered', async () => {
-  const duplicateError = new Prisma.PrismaClientKnownRequestError(
-    'Unique constraint failed',
+test.each([
+  ['legacy', { target: ['email'] }],
+  [
+    'PostgreSQL adapter',
     {
-      code: 'P2002',
-      clientVersion: '7.10.1',
-      meta: { target: ['email'] },
+      driverAdapterError: {
+        cause: {
+          kind: 'UniqueConstraintViolation',
+          constraint: { index: 'Customer_email_key' },
+        },
+      },
     },
-  );
-  const customerService = {
-    create: vi.fn().mockRejectedValue(duplicateError),
-  };
+  ],
+])(
+  'registration returns the same neutral response for an existing email (%s)',
+  async (_label, meta) => {
+    const duplicateError = new Prisma.PrismaClientKnownRequestError(
+      'Unique constraint failed',
+      {
+        code: 'P2002',
+        clientVersion: '7.10.1',
+        meta,
+      },
+    );
+    const customerService = {
+      create: vi.fn().mockRejectedValue(duplicateError),
+    };
 
-  await withRegistrationServer(customerService, async (url) => {
-    const response = await fetch(`${url}/register`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        firstName: 'Test',
-        lastName: 'Customer',
-        email: 'test@example.com',
-        password: 'Submitted-password1',
-      }),
-    });
+    await withRegistrationServer(customerService, async (url) => {
+      const response = await fetch(`${url}/register`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          firstName: 'Test',
+          lastName: 'Customer',
+          email: 'test@example.com',
+          password: 'Submitted-password1',
+        }),
+      });
 
-    expect(response.status).toBe(409);
-    expect(await response.json()).toEqual({
-      error: 'An account with this email already exists',
+      expect(response.status).toBe(202);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      expect(await response.json()).toEqual({
+        message: 'If registration can be completed, you can sign in.',
+      });
     });
-  });
-});
+  },
+);
 
 test.each([
   ['an unexpected error', new Error('Database unavailable')],
@@ -132,6 +155,14 @@ test.each([
     new Prisma.PrismaClientKnownRequestError('Operation timed out', {
       code: 'P2024',
       clientVersion: '7.10.1',
+    }),
+  ],
+  [
+    'a different unique constraint violation',
+    new Prisma.PrismaClientKnownRequestError('Unique constraint failed', {
+      code: 'P2002',
+      clientVersion: '7.10.1',
+      meta: { target: ['customerID'] },
     }),
   ],
 ])(

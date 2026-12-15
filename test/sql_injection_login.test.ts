@@ -15,7 +15,6 @@ import {
 import loginRouter from '../src/controllers/login_controller.ts';
 import { PrismaClient } from '../src/generated/prisma/client.ts';
 import type { CustomerRepository } from '../src/prisma_repo/customer_repository.ts';
-import { LoginService } from '../src/services/login_service.ts';
 
 const injectionEmail = "' OR '1'='1' -- ";
 
@@ -55,6 +54,7 @@ test('login rejects an invalid SQL-like email before calling the service', async
 const connectionString = process.env.TEST_DATABASE_URL;
 
 describe.skipIf(!connectionString)('login against PostgreSQL', () => {
+  const ip = `test-${randomUUID()}`;
   let client: PrismaClient;
   let repository: CustomerRepository;
   let customerID: number | undefined;
@@ -71,6 +71,7 @@ describe.skipIf(!connectionString)('login against PostgreSQL', () => {
   });
 
   afterEach(async () => {
+    await client.passwordAttempts.deleteMany({ where: { ip } });
     if (customerID !== undefined) {
       await client.customer.deleteMany({ where: { customerID } });
       customerID = undefined;
@@ -94,13 +95,18 @@ describe.skipIf(!connectionString)('login against PostgreSQL', () => {
       },
     });
     customerID = customer.customerID;
+    const { LoginService } = await import('../src/services/login_service.ts');
     const service = new LoginService(repository, 'test-only-secret');
 
-    await expect(service.login(customer.email, password)).resolves.toEqual(
-      expect.any(String),
-    );
+    await expect(service.login(customer.email, password, ip)).resolves.toEqual({
+      success: true,
+      token: expect.any(String),
+    });
     await expect(repository.findByEmail(injectionEmail)).resolves.toBeNull();
-    await expect(service.login(injectionEmail, password)).resolves.toBeNull();
+    await expect(service.login(injectionEmail, password, ip)).resolves.toEqual({
+      success: false,
+      message: 'Incorrect username or password',
+    });
     await expect(
       client.customer.findUnique({ where: { customerID } }),
     ).resolves.toEqual(customer);

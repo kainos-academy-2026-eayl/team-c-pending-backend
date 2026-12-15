@@ -20,7 +20,28 @@ const registrationSchema = z.object({
     }),
 });
 
+const emailConstraint = z.union([
+  z.object({
+    target: z.union([
+      z.tuple([z.literal('email')]),
+      z.literal('Customer_email_key'),
+    ]),
+  }),
+  z.object({
+    driverAdapterError: z.object({
+      cause: z.object({
+        kind: z.literal('UniqueConstraintViolation'),
+        constraint: z.union([
+          z.object({ index: z.literal('Customer_email_key') }),
+          z.object({ fields: z.tuple([z.literal('email')]) }),
+        ]),
+      }),
+    }),
+  }),
+]);
+
 registrationRouter.post('/register', async (req: Request, res: Response) => {
+  res.set('Cache-Control', 'no-store');
   const result = registrationSchema.safeParse(req.body);
 
   if (!result.success) {
@@ -32,34 +53,23 @@ registrationRouter.post('/register', async (req: Request, res: Response) => {
   }
 
   const customerService = req.app.locals.customerService;
-  const loginService = req.app.locals.loginService;
-
   try {
-    const customer = await customerService.create(result.data);
-
-    res.status(201).json({
-      customerID: customer.customerID,
-      firstName: customer.firstName,
-      lastName: customer.lastName,
-      email: customer.email,
-      accessToken: loginService.issueToken(customer.customerID),
-      tokenType: 'Bearer',
-      expiresIn: 3600,
-    });
+    await customerService.create(result.data);
   } catch (error) {
-    // The unique email constraint reports duplicates as P2002; expose that as a client conflict.
     if (
-      error instanceof Prisma.PrismaClientKnownRequestError &&
-      error.code === 'P2002'
+      !(
+        error instanceof Prisma.PrismaClientKnownRequestError &&
+        error.code === 'P2002' &&
+        emailConstraint.safeParse(error.meta).success
+      )
     ) {
-      res.status(409).json({
-        error: 'An account with this email already exists',
-      });
-      return;
+      throw error;
     }
-
-    throw error;
   }
+
+  res.status(202).json({
+    message: 'If registration can be completed, you can sign in.',
+  });
 });
 
 export default registrationRouter;

@@ -124,10 +124,9 @@ describe.skipIf(!connectionString)('registration against PostgreSQL', () => {
           }),
         });
 
-        expect(response.status).toBe(201);
-        expect(await response.json()).toMatchObject({
-          firstName: injectionText,
-          email: registrationEmail,
+        expect(response.status).toBe(202);
+        expect(await response.json()).toEqual({
+          message: 'If registration can be completed, you can sign in.',
         });
       },
     );
