@@ -70,7 +70,7 @@ test('registration creates a customer and returns an access token', async () => 
         firstName: ' Test ',
         lastName: 'Customer',
         email: 'test@example.com',
-        password: 'submitted-password',
+        password: 'Submitted-password1',
       }),
     });
 
@@ -88,7 +88,7 @@ test('registration creates a customer and returns an access token', async () => 
       firstName: 'Test',
       lastName: 'Customer',
       email: 'test@example.com',
-      password: 'submitted-password',
+      password: 'Submitted-password1',
     });
   });
 });
@@ -114,7 +114,7 @@ test('registration returns conflict when the email is already registered', async
         firstName: 'Test',
         lastName: 'Customer',
         email: 'test@example.com',
-        password: 'submitted-password',
+        password: 'Submitted-password1',
       }),
     });
 
@@ -149,7 +149,7 @@ test.each([
           firstName: 'Test',
           lastName: 'Customer',
           email: 'test@example.com',
-          password: 'submitted-password',
+          password: 'Submitted-password1',
         }),
       });
 
