@@ -103,7 +103,9 @@ test('GET /products returns the public product fields', async () => {
 test('GET /products/best-sellers returns ranked products without an ID lookup', async () => {
   const products = [{ productID: 8, ...validProductData() }];
   const service = {
-    findBestSellers: vi.fn().mockResolvedValue(products),
+    findBestSellers: vi
+      .fn()
+      .mockResolvedValue([{ ...products[0], seedKey: 'desk-lamp' }]),
     findByID: vi.fn(),
   };
   await withServer(service, async (url) => {
@@ -142,6 +144,17 @@ test.each([
     );
     expect(service.findByID).toHaveBeenCalledExactlyOnceWith(8);
   });
+});
+
+test('GET /products/:id omits the internal seed key', async () => {
+  const product = { productID: 8, ...validProductData() };
+  await withServer(
+    { findByID: vi.fn().mockResolvedValue({ ...product, seedKey: 'key' }) },
+    async (url) => {
+      const response = await fetch(`${url}/products/8`);
+      expect(await response.json()).toEqual(product);
+    },
+  );
 });
 
 test('public product and stock lookups do not reveal hidden products', async () => {
@@ -242,7 +255,13 @@ test('GET /products/admin includes hidden products and their visibility', async 
     { productID: 1, ...validProductData(), hide: true },
     { productID: 2, ...validProductData(), hide: false },
   ];
-  const service = { findAllForAdmin: vi.fn().mockResolvedValue(products) };
+  const service = {
+    findAllForAdmin: vi
+      .fn()
+      .mockResolvedValue(
+        products.map((product) => ({ ...product, seedKey: 'key' })),
+      ),
+  };
 
   await withServer(service, async (url) => {
     const response = await fetch(`${url}/products/admin`, {
@@ -258,7 +277,7 @@ test.each([true, false])(
   'PATCH /products/:productID sets hide to %s',
   async (hide) => {
     const service = {
-      update: vi.fn().mockResolvedValue({ productID: 1, hide }),
+      update: vi.fn().mockResolvedValue({ productID: 1, hide, seedKey: 'key' }),
     };
     await withServer(service, async (url) => {
       const response = await fetch(`${url}/products/1`, {

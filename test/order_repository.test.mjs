@@ -23,7 +23,7 @@ const orderInclude = {
   stripeCheckout: { select: { id: true, state: true } },
   orderItems: {
     include: {
-      product: true,
+      product: { omit: { seedKey: true } },
     },
   },
 };

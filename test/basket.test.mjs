@@ -326,7 +326,7 @@ test('basket repository keeps hidden products and omits customer ID', async () =
   await expect(repository.getBasket(7)).resolves.toBe(entries);
   expect(prisma.basketEntry.findMany).toHaveBeenCalledExactlyOnceWith({
     where: { customerID: 7 },
-    include: { product: true },
+    include: { product: { omit: { seedKey: true } } },
     omit: { customerID: true },
   });
 });

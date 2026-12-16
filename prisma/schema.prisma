@@ -33,6 +33,7 @@ model PasswordAttempts {
 
 model Product {
   productID     Int           @id @default(autoincrement())
+  seedKey       String?       @unique
   name          String
   price         Float
   description   String

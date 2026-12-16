@@ -40,16 +40,25 @@ const createReviewSchema = z.object({
   rating: z.number().int().min(1).max(5),
 });
 
+function withoutSeedKey<T extends { seedKey?: string | null }>(product: T) {
+  const { seedKey: _seedKey, ...publicProduct } = product;
+  return publicProduct;
+}
+
 // this basically creates a controller for product projects and what a product as a class should look like
 export class ProductController {
   constructor(private productService: ProductService) {}
 
   async getBestSellers(res: Response): Promise<void> {
-    res.json(await this.productService.findBestSellers());
+    res.json((await this.productService.findBestSellers()).map(withoutSeedKey));
   }
 
   async getAdminProducts(res: Response): Promise<void> {
-    res.json(await this.productService.findAllForAdmin(res.locals.customerID));
+    res.json(
+      (await this.productService.findAllForAdmin(res.locals.customerID)).map(
+        withoutSeedKey,
+      ),
+    );
   }
 
   async getProductByID(req: Request, res: Response): Promise<void> {
@@ -68,7 +77,7 @@ export class ProductController {
       return;
     }
 
-    res.json(product);
+    res.json(withoutSeedKey(product));
   }
 
   async getProductCategories(res: Response): Promise<void> {
@@ -192,7 +201,7 @@ export class ProductController {
         dataResult.data,
         res.locals.customerID,
       );
-      res.json(product);
+      res.json(withoutSeedKey(product));
     } catch (error) {
       if (error instanceof ProductVisibilityBlockedError) {
         res.status(409).json({ error: error.message });

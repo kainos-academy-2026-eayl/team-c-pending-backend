@@ -51,7 +51,7 @@ export default class BasketRepository {
         customerID,
       },
       include: {
-        product: true,
+        product: { omit: { seedKey: true } },
       },
       omit: {
         customerID: true,

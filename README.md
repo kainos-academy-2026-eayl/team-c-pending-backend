@@ -317,20 +317,61 @@ using `npx prisma migrate status --config prisma7.config.ts` and
 database. Do not use `db push --force-reset` or seed shared data. Follow the
 infrastructure README for the rollout order.
 
-### Sample orders
+### Product seed
 
-For development, the configured seed script creates three `Order` records
-(`pending`, `processing`, and `completed`) and four linked `ProductOrder` records.
-It uses the first existing customer and first two existing products, ordered by
-ID, without modifying those records. At least one customer and two products must
-already exist. The sample order types are `delivery` and `collection`.
+The configured Prisma seed inserts the sample products from `scripts/seed.ts`.
+Each product has a unique, stable `seedKey`; rerunning the seed inserts missing
+keys without changing existing product names, prices, quantities or visibility.
+The operation is transactional and concurrent runs cannot insert the same key
+twice. A removed seeded product is recreated on the next run.
 
-After applying migrations and generating Prisma Client, run:
+The runtime image applies migrations at startup, then runs the product seed only
+when `SEED_PRODUCTS_ON_START=true` (default `false`). A seed failure prevents
+the application starting and is reported in container logs. Restore database
+access or resolve the reported conflict before restarting; partial inserts roll
+back. Invalid flag values also prevent startup.
+
+The database integration test requires a local PostgreSQL account allowed to
+create temporary databases. It creates and removes its own randomly named test
+database and refuses non-local hosts:
+
+```sh
+TEST_SEED_DATABASE_URL=postgresql://user:password@localhost:5432/postgres \
+  npx vitest run test/product_seed.integration.test.mjs
+```
+
+For the container startup integration test, also set `TEST_SEED_IMAGE` to a
+built backend image and `TEST_SEED_POSTGRES_CONTAINER` to the local PostgreSQL
+container used by that URL. The test joins its network namespace and expects
+PostgreSQL to listen on port 5432 there:
+
+```sh
+TEST_SEED_DATABASE_URL=postgresql://user:password@localhost:5432/postgres \
+  TEST_SEED_IMAGE=team-c-backend \
+  TEST_SEED_POSTGRES_CONTAINER=local-postgres \
+  npx vitest run test/product_seed_container.integration.test.mjs
+```
+
+Before enabling in either environment, inspect the existing products and review
+the intended mapping to seed keys in `scripts/seed.ts`. Assign keys only to
+confirmed matching records; never match solely on automatically generated
+product IDs, which can differ between environments. The seed fails if a missing
+key has a name matching an existing, differently keyed product. Renamed or
+deleted products cannot be automatically reconciled, so a manual review is
+essential to avoid duplicates or recreating a deliberately deleted product.
+Back up and reconcile the data before enabling, particularly in production.
+The shared migration adds a nullable unique `seedKey` column in both databases,
+even while startup seeding is disabled.
+
+After applying migrations and generating Prisma Client, the seed can also be
+run explicitly against the configured database:
 
 ```sh
 npx prisma db seed --config prisma7.config.ts
 ```
 
+The separate `npx tsx src/seed.ts` command creates sample orders for development.
+It requires an existing customer and two products.
 Each run adds three new orders; it does not replace or deduplicate previous
 samples. All sample orders and their product links are inserted in one
 transaction. Only run this against a development database.
@@ -512,11 +553,9 @@ It waits for PostgreSQL to be healthy, then runs `prisma db push` and
 commands succeed. Backend restarts do not rerun database setup.
 
 Initialization happens against a running database, not during the image build.
-No destructive `--accept-data-loss` flag is used. The seed is not idempotent:
-starting the initialization service again (including subsequent Compose `up`
-invocations or recreating the stack) can add duplicate sample products.
-Use this setup only with a development database. The production image is
-unchanged; apply migrations separately there.
+No destructive `--accept-data-loss` flag is used. The product seed skips
+existing keys, but existing unlinked products must first be reconciled.
+Use Compose initialization only with a development database.
 
 If Prisma reports `unable to get local issuer certificate` on a company network,
 the container may not trust the company's HTTPS inspection CA (for example,
