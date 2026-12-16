@@ -331,6 +331,9 @@ the application starting and is reported in container logs. Restore database
 access or resolve the reported conflict before restarting; partial inserts roll
 back. Invalid flag values also prevent startup.
 
+The telescopic fork image is served by the frontend. Deploy the frontend image
+asset before seeding that product so its image is available to customers.
+
 The database integration test requires a local PostgreSQL account allowed to
 create temporary databases. It creates and removes its own randomly named test
 database and refuses non-local hosts:

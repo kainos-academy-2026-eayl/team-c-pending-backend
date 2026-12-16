@@ -120,6 +120,15 @@ const products = [
     category: 'Equipment',
     quantity: 30,
   },
+  {
+    seedKey: 'telescopic-fork',
+    name: 'Telescopic Fork',
+    price: 1000,
+    description: 'There is a signed note from Dwight attached',
+    image: '/telescopic-fork.png',
+    category: 'Equipment',
+    quantity: 1,
+  },
 ];
 
 try {

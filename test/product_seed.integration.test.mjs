@@ -67,7 +67,7 @@ test.skipIf(!adminUrl)(
       result = await db.query(
         'SELECT COUNT(*)::int AS count, COUNT(DISTINCT "seedKey")::int AS keys FROM "Product"',
       );
-      expect(result.rows[0]).toEqual({ count: 12, keys: 12 });
+      expect(result.rows[0]).toEqual({ count: 13, keys: 13 });
       await db.query('UPDATE "Product" SET price = 42 WHERE "seedKey" = $1', [
         'shovel',
       ]);
@@ -76,7 +76,7 @@ test.skipIf(!adminUrl)(
         'SELECT price, (SELECT COUNT(*)::int FROM "Product") AS count FROM "Product" WHERE "seedKey" = $1',
         ['shovel'],
       );
-      expect(result.rows[0]).toEqual({ price: 42, count: 12 });
+      expect(result.rows[0]).toEqual({ price: 42, count: 13 });
       prisma = new PrismaClient({
         adapter: new PrismaPg({ connectionString: url.toString() }),
       });

@@ -18,7 +18,7 @@ beforeEach(() => {
   tx = {
     product: {
       findMany: vi.fn().mockResolvedValue([]),
-      createMany: vi.fn().mockResolvedValue({ count: 12 }),
+      createMany: vi.fn().mockResolvedValue({ count: 13 }),
     },
   };
   prisma.$transaction.mockImplementation((callback) => callback(tx));
@@ -32,10 +32,24 @@ afterEach(() => {
 test('inserts uniquely identified products without updating existing products', async () => {
   await import('../scripts/seed.ts');
   const { data, skipDuplicates } = tx.product.createMany.mock.calls[0][0];
-  expect(data).toHaveLength(12);
-  expect(new Set(data.map((product) => product.seedKey)).size).toBe(12);
+  expect(data).toHaveLength(13);
+  expect(new Set(data.map((product) => product.seedKey)).size).toBe(13);
   expect(skipDuplicates).toBe(true);
   expect(prisma.$disconnect).toHaveBeenCalledOnce();
+});
+
+test('includes the telescopic fork with its supplied details', async () => {
+  await import('../scripts/seed.ts');
+  const { data } = tx.product.createMany.mock.calls[0][0];
+  expect(data).toContainEqual({
+    seedKey: 'telescopic-fork',
+    name: 'Telescopic Fork',
+    price: 1000,
+    description: 'There is a signed note from Dwight attached',
+    image: '/telescopic-fork.png',
+    category: 'Equipment',
+    quantity: 1,
+  });
 });
 
 test('refuses to insert when an unlinked product has the same name', async () => {
