@@ -126,7 +126,7 @@ export class LoginService {
       },
     });
 
-    const passwordMatches = customer
+    const passwordMatches = customer?.password
       ? await compare(password, customer.password)
       : false;
 

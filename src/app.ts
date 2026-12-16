@@ -1,11 +1,13 @@
 /// <reference path="env.d.ts" />
 
 import express, { type Express } from 'express';
+import { OAuth2Client } from 'google-auth-library';
 import Stripe from 'stripe';
 import { correlationIdMiddleware } from './middleware/correlation_id';
 import 'dotenv/config';
 import basketController from './controllers/basket_controller';
 import { createCustomerRouter } from './controllers/customer_controller';
+import googleAuthRouter from './controllers/google_auth_controller';
 import utilityRouter from './controllers/health_controller';
 import loginRouter from './controllers/login_controller';
 import { createOrderRouter } from './controllers/order_controller';
@@ -27,6 +29,8 @@ import prisma from './prismaClient';
 import { AuthorizationService } from './services/authorization_service';
 import BasketService from './services/basket_service';
 import { CustomerService } from './services/customer_service';
+import { GoogleAuthService } from './services/google_auth_service';
+import { GoogleOAuthProvider } from './services/google_oauth_provider';
 import { LoginService } from './services/login_service';
 import OrderService from './services/order_service';
 import { ProductService } from './services/product_service';
@@ -57,6 +61,35 @@ export function createApp(): Express {
     customerRepository,
     process.env.JWT_SECRET ?? '',
   );
+  const googleClientId = process.env.GOOGLE_CLIENT_ID;
+  const googleClientSecret = process.env.GOOGLE_CLIENT_SECRET;
+  const googleRedirectUri = process.env.GOOGLE_REDIRECT_URI;
+  const googleAuthConfigured = Boolean(
+    googleClientId && googleClientSecret && googleRedirectUri,
+  );
+  if (
+    (googleClientId || googleClientSecret || googleRedirectUri) &&
+    !googleAuthConfigured
+  ) {
+    throw new Error(
+      'Google sign-in requires GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, and GOOGLE_REDIRECT_URI',
+    );
+  }
+  const googleAuthService =
+    googleClientId && googleClientSecret && googleRedirectUri
+      ? new GoogleAuthService(
+          customerRepository,
+          new GoogleOAuthProvider(
+            new OAuth2Client(
+              googleClientId,
+              googleClientSecret,
+              googleRedirectUri,
+            ),
+            googleClientId,
+          ),
+          loginService,
+        )
+      : undefined;
   const productRepository = new ProductRepository();
   const orderRepository = new OrderRepository();
   const orderService = new OrderService(orderRepository, authorizationService);
@@ -132,10 +165,12 @@ export function createApp(): Express {
   app.locals.reviewService = new ReviewService(new ReviewRepository());
   app.locals.customerService = customerService;
   app.locals.loginService = loginService;
+  app.locals.googleAuthService = googleAuthService;
   app.locals.logger = logger;
 
   app.use('/', registrationRouter);
   app.use('/', loginRouter);
+  app.use('/', googleAuthRouter);
   app.use('/products', createProductRouter(productService));
   app.use('/customers', createCustomerRouter(customerService));
   app.use('/basket', basketController);
