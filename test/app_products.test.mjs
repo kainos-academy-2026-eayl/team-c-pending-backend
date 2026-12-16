@@ -50,6 +50,54 @@ test('createApp mounts the product router at /products', async () => {
   }
 });
 
+test('createApp leaves Google sign-in disabled when no configuration is set', () => {
+  try {
+    vi.stubEnv('GOOGLE_CLIENT_ID', undefined);
+    vi.stubEnv('GOOGLE_CLIENT_SECRET', undefined);
+    vi.stubEnv('GOOGLE_REDIRECT_URI', undefined);
+
+    expect(createApp().locals.googleAuthService).toBeUndefined();
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
+test.each([
+  ['client ID', { GOOGLE_CLIENT_ID: 'client-id' }],
+  ['client secret', { GOOGLE_CLIENT_SECRET: 'client-secret' }],
+  ['redirect URI', { GOOGLE_REDIRECT_URI: 'http://localhost/callback' }],
+])(
+  'createApp rejects incomplete Google configuration: %s',
+  (_name, partial) => {
+    try {
+      vi.stubEnv('GOOGLE_CLIENT_ID', undefined);
+      vi.stubEnv('GOOGLE_CLIENT_SECRET', undefined);
+      vi.stubEnv('GOOGLE_REDIRECT_URI', undefined);
+      for (const [key, value] of Object.entries(partial)) {
+        vi.stubEnv(key, value);
+      }
+
+      expect(() => createApp()).toThrow(
+        'Google sign-in requires GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, and GOOGLE_REDIRECT_URI',
+      );
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  },
+);
+
+test('createApp enables Google sign-in when all required configuration is present', () => {
+  try {
+    vi.stubEnv('GOOGLE_CLIENT_ID', 'client-id');
+    vi.stubEnv('GOOGLE_CLIENT_SECRET', 'client-secret');
+    vi.stubEnv('GOOGLE_REDIRECT_URI', 'http://localhost/callback');
+
+    expect(createApp().locals.googleAuthService).toBeDefined();
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
 test('malformed JSON is not audited while denied admin requests are', async () => {
   const audit = vi.spyOn(logger, 'audit').mockImplementation(() => {});
   const app = createApp();
