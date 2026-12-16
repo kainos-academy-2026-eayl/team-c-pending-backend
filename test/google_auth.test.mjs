@@ -496,13 +496,17 @@ test.each([
     client[method].mockRejectedValue(error);
     const loginService = {
       getCustomerIDFromToken: vi.fn().mockResolvedValue(24),
+      reauthenticate: vi.fn().mockResolvedValue(true),
     };
     const service = new GoogleAuthService({}, provider, loginService);
 
     await withGoogleAuthServer(service, loginService, async (url) => {
-      const response = await postJson(url, path, validAuthorization, {
-        Authorization: ['Bearer', 'website-token'].join(' '),
-      });
+      const response = await postJson(
+        url,
+        path,
+        path === '/auth/google/link' ? validLink : validAuthorization,
+        { Authorization: ['Bearer', 'website-token'].join(' ') },
+      );
 
       expect(response.status).toBe(401);
       expect(response.headers.get('cache-control')).toBe('no-store');
