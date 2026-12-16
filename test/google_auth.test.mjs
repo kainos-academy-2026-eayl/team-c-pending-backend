@@ -436,6 +436,7 @@ test('Google identity linking requires a valid existing account session', async 
         code: 'authorization-code',
         codeVerifier: 'a'.repeat(43),
         nonce: 'b'.repeat(43),
+        password: 'account-password',
       }),
     });
 
@@ -456,6 +457,8 @@ const validAuthorization = {
   codeVerifier: 'a'.repeat(43),
   nonce: 'b'.repeat(43),
 };
+
+const validLink = { ...validAuthorization, password: 'account-password' };
 
 async function postJson(url, path, body, headers = {}) {
   return fetch(`${url}${path}`, {
@@ -512,7 +515,9 @@ test.each([
 
 test.each([
   ['/auth/google', { ...validAuthorization, code: '' }],
-  ['/auth/google/link', { ...validAuthorization, nonce: 'invalid' }],
+  ['/auth/google/link', { ...validLink, nonce: 'invalid' }],
+  ['/auth/google/link', validAuthorization],
+  ['/auth/google/link', { ...validLink, password: '' }],
 ])('Google auth route rejects invalid input: %s', async (path, body) => {
   await withGoogleAuthServer({}, {}, async (url) => {
     const response = await postJson(url, path, body);
@@ -529,7 +534,11 @@ test.each(['/auth/google', '/auth/google/link'])(
   'Google auth route reports missing configuration: %s',
   async (path) => {
     await withGoogleAuthServer(undefined, {}, async (url) => {
-      const response = await postJson(url, path, validAuthorization);
+      const response = await postJson(
+        url,
+        path,
+        path === '/auth/google/link' ? validLink : validAuthorization,
+      );
 
       expect(response.status).toBe(503);
       expect(response.headers.get('cache-control')).toBe('no-store');
@@ -610,7 +619,7 @@ test.each([
       const response = await postJson(
         url,
         '/auth/google/link',
-        validAuthorization,
+        validLink,
         headers,
       );
 
@@ -649,15 +658,13 @@ test.each([
     const googleAuthService = { link: vi.fn().mockResolvedValue(result) };
     const loginService = {
       getCustomerIDFromToken: vi.fn().mockResolvedValue(24),
+      reauthenticate: vi.fn().mockResolvedValue(true),
     };
 
     await withGoogleAuthServer(googleAuthService, loginService, async (url) => {
-      const response = await postJson(
-        url,
-        '/auth/google/link',
-        validAuthorization,
-        { Authorization: 'Bearer website-token' },
-      );
+      const response = await postJson(url, '/auth/google/link', validLink, {
+        Authorization: 'Bearer website-token',
+      });
 
       expect(response.status).toBe(status);
       expect(response.headers.get('cache-control')).toBe('no-store');
@@ -667,6 +674,11 @@ test.each([
         validAuthorization.code,
         validAuthorization.codeVerifier,
         validAuthorization.nonce,
+      );
+      expect(loginService.reauthenticate).toHaveBeenCalledWith(
+        24,
+        validLink.password,
+        expect.any(String),
       );
     });
   },
@@ -678,18 +690,41 @@ test('Google linking reports success after linking the verified identity', async
   };
   const loginService = {
     getCustomerIDFromToken: vi.fn().mockResolvedValue(24),
+    reauthenticate: vi.fn().mockResolvedValue(true),
   };
 
   await withGoogleAuthServer(googleAuthService, loginService, async (url) => {
-    const response = await postJson(
-      url,
-      '/auth/google/link',
-      validAuthorization,
-      { Authorization: 'Bearer website-token' },
-    );
+    const response = await postJson(url, '/auth/google/link', validLink, {
+      Authorization: 'Bearer website-token',
+    });
 
     expect(response.status).toBe(200);
     expect(response.headers.get('cache-control')).toBe('no-store');
     expect(await response.json()).toEqual({ success: true });
+  });
+});
+
+test('Google linking rejects an incorrect password before verifying Google identity', async () => {
+  const googleAuthService = { link: vi.fn() };
+  const loginService = {
+    getCustomerIDFromToken: vi.fn().mockResolvedValue(24),
+    reauthenticate: vi.fn().mockResolvedValue(false),
+  };
+
+  await withGoogleAuthServer(googleAuthService, loginService, async (url) => {
+    const response = await postJson(url, '/auth/google/link', validLink, {
+      Authorization: ['Bearer', 'website-token'].join(' '),
+    });
+
+    expect(response.status).toBe(401);
+    expect(await response.json()).toEqual({
+      error: 'Password confirmation failed',
+    });
+    expect(loginService.reauthenticate).toHaveBeenCalledWith(
+      24,
+      validLink.password,
+      expect.any(String),
+    );
+    expect(googleAuthService.link).not.toHaveBeenCalled();
   });
 });

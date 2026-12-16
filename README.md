@@ -85,6 +85,8 @@ Google OAuth client. Keep the client secret only in the backend environment.
 The frontend also needs `GOOGLE_CLIENT_ID` and the same `GOOGLE_REDIRECT_URI`.
 Existing password accounts are linked only after the account owner confirms
 their password; matching email addresses never link accounts automatically.
+`POST /auth/google/link` requires an authenticated session and the account's
+current `password` in addition to the Google authorization fields.
 The Google identity table and nullable password column are created by the
 checked-in Prisma migration.
 

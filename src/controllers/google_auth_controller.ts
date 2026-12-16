@@ -9,6 +9,10 @@ const authorizationSchema = z.object({
   nonce: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
 });
 
+const linkSchema = authorizationSchema.extend({
+  password: z.string().min(1),
+});
+
 googleAuthRouter.post('/auth/google', async (req: Request, res: Response) => {
   res.set('Cache-Control', 'no-store');
   const parsed = authorizationSchema.safeParse(req.body);
@@ -48,7 +52,7 @@ googleAuthRouter.post(
   '/auth/google/link',
   async (req: Request, res: Response) => {
     res.set('Cache-Control', 'no-store');
-    const parsed = authorizationSchema.safeParse(req.body);
+    const parsed = linkSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: 'Invalid Google authorization response' });
       return;
@@ -67,6 +71,17 @@ googleAuthRouter.post(
       : null;
     if (customerID === null) {
       res.status(401).json({ error: 'Sign in again before linking Google' });
+      return;
+    }
+
+    if (
+      !(await loginService.reauthenticate(
+        customerID,
+        parsed.data.password,
+        req.ip ?? 'unknown',
+      ))
+    ) {
+      res.status(401).json({ error: 'Password confirmation failed' });
       return;
     }
 
