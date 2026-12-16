@@ -38,9 +38,20 @@ function createProvider(claims = verifiedClaims) {
   };
 }
 
-async function withGoogleAuthServer(googleAuthService, loginService, run) {
+async function withGoogleAuthServer(
+  googleAuthService,
+  loginService,
+  run,
+  omitRequestIp = false,
+) {
   const app = express();
   app.use(express.json());
+  if (omitRequestIp) {
+    app.use((req, _res, next) => {
+      Object.defineProperty(req, 'ip', { value: undefined });
+      next();
+    });
+  }
   app.locals.googleAuthService = googleAuthService;
   app.locals.loginService = loginService;
   app.use(googleAuthRouter);
@@ -706,6 +717,34 @@ test('Google linking reports success after linking the verified identity', async
     expect(response.headers.get('cache-control')).toBe('no-store');
     expect(await response.json()).toEqual({ success: true });
   });
+});
+
+test('Google linking uses the fallback client IP when the request IP is unavailable', async () => {
+  const googleAuthService = {
+    link: vi.fn().mockResolvedValue({ success: true }),
+  };
+  const loginService = {
+    getCustomerIDFromToken: vi.fn().mockResolvedValue(24),
+    reauthenticate: vi.fn().mockResolvedValue(true),
+  };
+
+  await withGoogleAuthServer(
+    googleAuthService,
+    loginService,
+    async (url) => {
+      const response = await postJson(url, '/auth/google/link', validLink, {
+        Authorization: 'Bearer website-token',
+      });
+
+      expect(response.status).toBe(200);
+      expect(loginService.reauthenticate).toHaveBeenCalledWith(
+        24,
+        validLink.password,
+        'unknown',
+      );
+    },
+    true,
+  );
 });
 
 test('Google linking rejects an incorrect password before verifying Google identity', async () => {
