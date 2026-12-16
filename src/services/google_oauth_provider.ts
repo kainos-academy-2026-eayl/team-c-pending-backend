@@ -1,4 +1,8 @@
-import type { OAuth2Client } from 'google-auth-library';
+import type {
+  Credentials,
+  LoginTicket,
+  OAuth2Client,
+} from 'google-auth-library';
 import { z } from 'zod';
 
 type GooglePayload = {
@@ -12,6 +16,24 @@ type GooglePayload = {
 };
 
 type GoogleOAuthClient = Pick<OAuth2Client, 'getToken' | 'verifyIdToken'>;
+
+const invalidTokenErrors = [
+  'Wrong number of segments in token:',
+  "Can't parse token envelope",
+  "Can't parse token payload",
+  'No pem found for envelope:',
+  'Invalid token signature:',
+  'No issue time in token:',
+  'No expiration time in token:',
+  'iat field using invalid format',
+  'exp field using invalid format',
+  'Expiration time too far in future:',
+  'Token used too early,',
+  'Token used too late,',
+  'Invalid issuer,',
+  'Wrong recipient, payload audience != requiredAudience',
+  '"ES256" signatures must be',
+];
 
 export type GoogleProfile = {
   subject: string;
@@ -31,15 +53,47 @@ export class GoogleOAuthProvider {
     codeVerifier: string,
     expectedNonce: string,
   ): Promise<GoogleProfile | null> {
-    const { tokens } = await this.client.getToken({ code, codeVerifier });
+    let tokens: Credentials;
+    try {
+      ({ tokens } = await this.client.getToken({ code, codeVerifier }));
+    } catch (error) {
+      if (
+        typeof error === 'object' &&
+        error !== null &&
+        'response' in error &&
+        typeof error.response === 'object' &&
+        error.response !== null &&
+        'status' in error.response &&
+        error.response.status === 400 &&
+        'data' in error.response &&
+        typeof error.response.data === 'object' &&
+        error.response.data !== null &&
+        'error' in error.response.data &&
+        error.response.data.error === 'invalid_grant'
+      ) {
+        return null;
+      }
+      throw error;
+    }
     if (!tokens.id_token) {
       return null;
     }
 
-    const ticket = await this.client.verifyIdToken({
-      idToken: tokens.id_token,
-      audience: this.clientId,
-    });
+    let ticket: LoginTicket;
+    try {
+      ticket = await this.client.verifyIdToken({
+        idToken: tokens.id_token,
+        audience: this.clientId,
+      });
+    } catch (error) {
+      if (
+        error instanceof Error &&
+        invalidTokenErrors.some((prefix) => error.message.startsWith(prefix))
+      ) {
+        return null;
+      }
+      throw error;
+    }
     const payload = ticket.getPayload() as GooglePayload | undefined;
     if (
       !payload?.sub ||

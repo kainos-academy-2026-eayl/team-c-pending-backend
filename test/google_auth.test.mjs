@@ -1,5 +1,6 @@
 import { once } from 'node:events';
 import express from 'express';
+import { OAuth2Client } from 'google-auth-library';
 import { beforeEach, describe, expect, test, vi } from 'vitest';
 import googleAuthRouter from '../src/controllers/google_auth_controller.ts';
 import { Prisma } from '../src/generated/prisma/client.ts';
@@ -115,6 +116,63 @@ test('Google OAuth rejects a token response without an ID token', async () => {
   ).resolves.toBeNull();
   expect(client.verifyIdToken).not.toHaveBeenCalled();
 });
+
+test('Google OAuth rejects an expired, replayed, or PKCE-invalid authorization code', async () => {
+  const { provider, client } = createProvider();
+  client.getToken.mockRejectedValue({
+    response: { status: 400, data: { error: 'invalid_grant' } },
+  });
+
+  await expect(
+    provider.verifyAuthorizationCode('code', 'a'.repeat(43), 'expected-nonce'),
+  ).resolves.toBeNull();
+  expect(client.verifyIdToken).not.toHaveBeenCalled();
+});
+
+test('Google OAuth rejects an invalid ID token from the real verifier', async () => {
+  const client = new OAuth2Client('google-client-id');
+  vi.spyOn(client, 'getToken').mockResolvedValue({
+    tokens: { id_token: 'invalid-token' },
+  });
+  vi.spyOn(client, 'getFederatedSignonCertsAsync').mockResolvedValue({
+    certs: {},
+  });
+  const provider = new GoogleOAuthProvider(client, 'google-client-id');
+
+  await expect(
+    provider.verifyAuthorizationCode('code', 'a'.repeat(43), 'expected-nonce'),
+  ).resolves.toBeNull();
+});
+
+test.each([
+  ['getToken', { response: { status: 503, data: { error: 'invalid_grant' } } }],
+  [
+    'getToken',
+    { response: { status: 400, data: { error: 'invalid_client' } } },
+  ],
+  ['getToken', new Error('network unavailable')],
+  [
+    'verifyIdToken',
+    new Error(
+      'Failed to retrieve verification certificates: network unavailable',
+    ),
+  ],
+  ['verifyIdToken', new Error('unexpected verification failure')],
+])(
+  'Google OAuth preserves infrastructure errors from %s',
+  async (method, error) => {
+    const { provider, client } = createProvider();
+    client[method].mockRejectedValue(error);
+
+    await expect(
+      provider.verifyAuthorizationCode(
+        'code',
+        'a'.repeat(43),
+        'expected-nonce',
+      ),
+    ).rejects.toBe(error);
+  },
+);
 
 test.each([
   [
@@ -406,6 +464,51 @@ async function postJson(url, path, body, headers = {}) {
     body: JSON.stringify(body),
   });
 }
+
+test.each([
+  [
+    '/auth/google',
+    'getToken',
+    { response: { status: 400, data: { error: 'invalid_grant' } } },
+  ],
+  [
+    '/auth/google/link',
+    'getToken',
+    { response: { status: 400, data: { error: 'invalid_grant' } } },
+  ],
+  [
+    '/auth/google',
+    'verifyIdToken',
+    new Error('Invalid token signature: token'),
+  ],
+  [
+    '/auth/google/link',
+    'verifyIdToken',
+    new Error('Token used too late, expired'),
+  ],
+])(
+  'Google auth returns 401 for rejected credentials: %s (%s)',
+  async (path, method, error) => {
+    const { provider, client } = createProvider();
+    client[method].mockRejectedValue(error);
+    const loginService = {
+      getCustomerIDFromToken: vi.fn().mockResolvedValue(24),
+    };
+    const service = new GoogleAuthService({}, provider, loginService);
+
+    await withGoogleAuthServer(service, loginService, async (url) => {
+      const response = await postJson(url, path, validAuthorization, {
+        Authorization: ['Bearer', 'website-token'].join(' '),
+      });
+
+      expect(response.status).toBe(401);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      expect(await response.json()).toEqual({
+        error: 'Google could not verify this account',
+      });
+    });
+  },
+);
 
 test.each([
   ['/auth/google', { ...validAuthorization, code: '' }],
