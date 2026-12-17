@@ -15,7 +15,11 @@ test.skipIf(!adminUrl)(
   'seed rolls back on failure, retries, and is safe across concurrent runs',
   async () => {
     const url = new URL(adminUrl);
-    if (!['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) {
+    if (
+      url.searchParams.has('host') ||
+      url.searchParams.has('hostaddr') ||
+      !['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)
+    ) {
       throw new Error('TEST_SEED_DATABASE_URL must point to local PostgreSQL');
     }
 
