@@ -8,8 +8,10 @@ vi.mock('../src/prismaClient.ts', () => ({
     order: { deleteMany: vi.fn() },
     basketEntry: { deleteMany: vi.fn() },
     stripeCheckout: { findFirst: vi.fn(), deleteMany: vi.fn() },
+    googleIdentity: { findUnique: vi.fn(), create: vi.fn() },
     customer: {
       findMany: vi.fn(),
+      findFirst: vi.fn(),
       findUnique: vi.fn(),
       create: vi.fn(),
       update: vi.fn(),
@@ -65,6 +67,107 @@ test.each([
     expect(prisma.customer.findUnique).toHaveBeenNthCalledWith(2, { where });
   },
 );
+
+test('findByEmailInsensitive uses a case-insensitive lookup and preserves no match', async () => {
+  prisma.customer.findFirst
+    .mockResolvedValueOnce(customer)
+    .mockResolvedValueOnce(null);
+
+  await expect(repository.findByEmailInsensitive(customer.email)).resolves.toBe(
+    customer,
+  );
+  await expect(
+    repository.findByEmailInsensitive(customer.email),
+  ).resolves.toBeNull();
+  expect(prisma.customer.findFirst).toHaveBeenNthCalledWith(1, {
+    where: { email: { equals: customer.email, mode: 'insensitive' } },
+  });
+  expect(prisma.customer.findFirst).toHaveBeenNthCalledWith(2, {
+    where: { email: { equals: customer.email, mode: 'insensitive' } },
+  });
+});
+
+test('findByGoogleSubject returns the linked customer or null', async () => {
+  const identity = { subject: 'google-subject', customer };
+  prisma.googleIdentity.findUnique
+    .mockResolvedValueOnce(identity)
+    .mockResolvedValueOnce(null);
+
+  await expect(repository.findByGoogleSubject(identity.subject)).resolves.toBe(
+    customer,
+  );
+  await expect(
+    repository.findByGoogleSubject(identity.subject),
+  ).resolves.toBeNull();
+  expect(prisma.googleIdentity.findUnique).toHaveBeenNthCalledWith(1, {
+    where: { subject: identity.subject },
+    include: { customer: true },
+  });
+  expect(prisma.googleIdentity.findUnique).toHaveBeenNthCalledWith(2, {
+    where: { subject: identity.subject },
+    include: { customer: true },
+  });
+});
+
+test('findGoogleSubjectForCustomer returns the subject or null', async () => {
+  prisma.googleIdentity.findUnique
+    .mockResolvedValueOnce({ subject: 'google-subject' })
+    .mockResolvedValueOnce(null);
+
+  await expect(
+    repository.findGoogleSubjectForCustomer(customer.customerID),
+  ).resolves.toBe('google-subject');
+  await expect(
+    repository.findGoogleSubjectForCustomer(customer.customerID),
+  ).resolves.toBeNull();
+  expect(prisma.googleIdentity.findUnique).toHaveBeenNthCalledWith(1, {
+    where: { customerID: customer.customerID },
+    select: { subject: true },
+  });
+  expect(prisma.googleIdentity.findUnique).toHaveBeenNthCalledWith(2, {
+    where: { customerID: customer.customerID },
+    select: { subject: true },
+  });
+});
+
+test('linkGoogleIdentity creates the customer identity', async () => {
+  const identity = {
+    customerID: customer.customerID,
+    subject: 'google-subject',
+  };
+  prisma.googleIdentity.create.mockResolvedValue(identity);
+
+  await expect(
+    repository.linkGoogleIdentity(identity.customerID, identity.subject),
+  ).resolves.toBe(identity);
+  expect(prisma.googleIdentity.create).toHaveBeenCalledExactlyOnceWith({
+    data: identity,
+  });
+});
+
+test('createWithGoogleIdentity creates a passwordless customer and linked identity', async () => {
+  const data = {
+    firstName: 'Ada',
+    lastName: 'Lovelace',
+    email: 'ada@example.com',
+    subject: 'google-subject',
+  };
+  prisma.customer.create.mockResolvedValue(customer);
+
+  await expect(repository.createWithGoogleIdentity(data)).resolves.toBe(
+    customer,
+  );
+  expect(prisma.customer.create).toHaveBeenCalledExactlyOnceWith({
+    data: {
+      firstName: data.firstName,
+      lastName: data.lastName,
+      email: data.email,
+      password: null,
+      role: 'customer',
+      googleIdentities: { create: { subject: data.subject } },
+    },
+  });
+});
 
 test('create passes all customer fields to Prisma', async () => {
   const { customerID: _customerID, ...data } = customer;

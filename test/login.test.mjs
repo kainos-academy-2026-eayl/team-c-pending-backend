@@ -298,6 +298,7 @@ test('login signs a token after the password matches', async () => {
     success: true,
     token: 'signed-token',
   });
+
   expect(prisma.passwordAttempts.deleteMany).toHaveBeenCalledWith({
     where: { ip, email: 'user@example.com' },
   });
@@ -307,3 +308,69 @@ test('login signs a token after the password matches', async () => {
     expiresIn: '1h',
   });
 });
+
+test('reauthentication uses the session customer and existing login lockout', async () => {
+  const customerRepository = {
+    findByID: vi.fn().mockResolvedValue({
+      customerID: 42,
+      email: 'user@example.com',
+      password: 'stored-hash',
+    }),
+  };
+  const service = new LoginService(customerRepository, 'secret');
+  const login = vi.spyOn(service, 'login');
+  const getCustomerID = vi.spyOn(service, 'getCustomerIDFromToken');
+
+  login.mockResolvedValueOnce({ success: false, message: 'locked' });
+  await expect(service.reauthenticate(42, 'wrong', ip)).resolves.toBe(false);
+  expect(login).toHaveBeenCalledWith('user@example.com', 'wrong', ip);
+  expect(getCustomerID).not.toHaveBeenCalled();
+
+  login.mockResolvedValue({ success: true, token: 'signed-token' });
+  getCustomerID.mockResolvedValueOnce(99).mockResolvedValueOnce(42);
+  await expect(service.reauthenticate(42, 'correct', ip)).resolves.toBe(false);
+  await expect(service.reauthenticate(42, 'correct', ip)).resolves.toBe(true);
+});
+
+test('reauthentication verifies the password and respects login lockout', async () => {
+  const customer = {
+    customerID: 42,
+    email: 'user@example.com',
+    password: 'stored-hash',
+  };
+  const service = new LoginService(
+    {
+      findByID: vi.fn().mockResolvedValue(customer),
+      findByEmail: vi.fn().mockResolvedValue(customer),
+    },
+    'secret',
+  );
+  vi.spyOn(service, 'getCustomerIDFromToken').mockResolvedValue(42);
+  compare.mockImplementation(async (password) => password === 'correct');
+  jwt.sign.mockReturnValue('signed-token');
+
+  await expect(service.reauthenticate(42, 'wrong', ip)).resolves.toBe(false);
+  expect(prisma.passwordAttempts.upsert).toHaveBeenCalledOnce();
+  await expect(service.reauthenticate(42, 'correct', ip)).resolves.toBe(true);
+  prisma.passwordAttempts.findUnique.mockResolvedValue({
+    attempts: 10,
+    firstAttempt: new Date(),
+  });
+  await expect(service.reauthenticate(42, 'correct', ip)).resolves.toBe(false);
+});
+
+test.each([null, { password: null }])(
+  'reauthentication rejects missing customers and accounts without passwords',
+  async (customer) => {
+    const service = new LoginService(
+      { findByID: vi.fn().mockResolvedValue(customer) },
+      'secret',
+    );
+    const login = vi.spyOn(service, 'login');
+
+    await expect(service.reauthenticate(42, 'password', ip)).resolves.toBe(
+      false,
+    );
+    expect(login).not.toHaveBeenCalled();
+  },
+);

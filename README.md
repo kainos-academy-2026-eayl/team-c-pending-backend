@@ -79,6 +79,21 @@ curl http://localhost:3000/health
 
 Use `npm ci` rather than `npm install`. It installs the exact versions recorded in `package-lock.json`, so everyone on the team runs identical dependencies. Use `npm install` only when you are deliberately adding or upgrading a package.
 
+## Google sign-in
+
+Google sign-in is enabled when all three backend variables are configured:
+`GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, and `GOOGLE_REDIRECT_URI`. Register
+the exact redirect URI `https://<frontend-host>/auth/google/callback` (or
+`http://localhost:3001/auth/google/callback` for local development) in the
+Google OAuth client. Keep the client secret only in the backend environment.
+The frontend also needs `GOOGLE_CLIENT_ID` and the same `GOOGLE_REDIRECT_URI`.
+Existing password accounts are linked only after the account owner confirms
+their password; matching email addresses never link accounts automatically.
+`POST /auth/google/link` requires an authenticated session and the account's
+current `password` in addition to the Google authorization fields.
+The Google identity table and nullable password column are created by the
+checked-in Prisma migration.
+
 ## Secret scanning
 
 The [Secret scanning workflow](.github/workflows/gitleaks.yml) runs Gitleaks

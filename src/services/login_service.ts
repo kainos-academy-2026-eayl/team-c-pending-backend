@@ -126,7 +126,7 @@ export class LoginService {
       },
     });
 
-    const passwordMatches = customer
+    const passwordMatches = customer?.password
       ? await compare(password, customer.password)
       : false;
 
@@ -143,6 +143,24 @@ export class LoginService {
 
     return { success: true, token: this.issueToken(customer.customerID) };
   }
+
+  async reauthenticate(
+    customerID: number,
+    password: string,
+    ip: string,
+  ): Promise<boolean> {
+    const customer = await this.customerRepository.findByID(customerID);
+    if (!customer?.password) {
+      return false;
+    }
+
+    const result = await this.login(customer.email, password, ip);
+    return (
+      result.success &&
+      (await this.getCustomerIDFromToken(result.token)) === customerID
+    );
+  }
+
   issueToken(customerID: number | string): string {
     return jwt.sign({}, this.jwtSecret, {
       algorithm: 'HS256',

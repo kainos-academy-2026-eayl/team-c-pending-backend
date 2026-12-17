@@ -1,5 +1,5 @@
 import { hash } from 'bcryptjs';
-import type { Customer } from '../generated/prisma/client';
+import type { Customer, GoogleIdentity } from '../generated/prisma/client';
 import prisma from '../prismaClient';
 
 export class CustomerHasActiveStripeCheckoutError extends Error {
@@ -17,6 +17,52 @@ export class CustomerRepository {
   //finds specific customers with emails
   findByEmail(email: string): Promise<Customer | null> {
     return prisma.customer.findUnique({ where: { email } });
+  }
+  findByEmailInsensitive(email: string): Promise<Customer | null> {
+    return prisma.customer.findFirst({
+      where: { email: { equals: email, mode: 'insensitive' } },
+    });
+  }
+  async findByGoogleSubject(subject: string): Promise<Customer | null> {
+    const identity = await prisma.googleIdentity.findUnique({
+      where: { subject },
+      include: { customer: true },
+    });
+    return identity?.customer ?? null;
+  }
+  async findGoogleSubjectForCustomer(
+    customerID: number,
+  ): Promise<string | null> {
+    const identity = await prisma.googleIdentity.findUnique({
+      where: { customerID },
+      select: { subject: true },
+    });
+    return identity?.subject ?? null;
+  }
+  linkGoogleIdentity(
+    customerID: number,
+    subject: string,
+  ): Promise<GoogleIdentity> {
+    return prisma.googleIdentity.create({
+      data: { customerID, subject },
+    });
+  }
+  createWithGoogleIdentity(data: {
+    firstName: string;
+    lastName: string;
+    email: string;
+    subject: string;
+  }): Promise<Customer> {
+    return prisma.customer.create({
+      data: {
+        firstName: data.firstName,
+        lastName: data.lastName,
+        email: data.email,
+        password: null,
+        role: 'customer',
+        googleIdentities: { create: { subject: data.subject } },
+      },
+    });
   }
   //finds specific customers with IDs
   findByID(customerID: number): Promise<Customer | null> {

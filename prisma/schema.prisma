@@ -12,12 +12,19 @@ model Customer {
   firstName        String
   lastName         String
   email            String             @unique
-  password         String
+  password         String?
   role             String
   basketEntries    BasketEntry[]
   orders           Order[]
   reviews          Review[]
   passwordAttempts PasswordAttempts[]
+  googleIdentities GoogleIdentity[]
+}
+
+model GoogleIdentity {
+  subject    String   @id
+  customerID Int      @unique
+  customer   Customer @relation(fields: [customerID], references: [customerID], onDelete: Cascade)
 }
 
 model PasswordAttempts {
