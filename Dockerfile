@@ -25,6 +25,7 @@ COPY . .
 
 RUN npx prisma generate --config prisma7.config.ts \
   && npm run build \
+  && npx esbuild scripts/seed.ts --bundle --platform=node --format=esm --target=node22 --packages=external --outfile=dist/seed.js \
   && npm prune --omit=dev --ignore-scripts
 
 FROM base AS production
@@ -47,5 +48,4 @@ HEALTHCHECK --interval=30s --timeout=3s --start-period=40s --retries=3 \
 
 ENTRYPOINT ["dumb-init", "--"]
 
-# Run migrations before starting the backend
-CMD ["sh", "-c", "./node_modules/.bin/prisma migrate deploy --config prisma7.config.ts && exec node dist/index.js"]
+CMD ["sh", "-c", "./node_modules/.bin/prisma migrate deploy --config prisma7.config.ts && case \"${SEED_PRODUCTS_ON_START-false}\" in false) ;; true) node dist/seed.js || exit 1 ;; *) echo 'Invalid SEED_PRODUCTS_ON_START value' >&2; exit 1 ;; esac && exec node dist/index.js"]
